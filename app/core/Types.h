@@ -32,6 +32,7 @@ struct MessageView
     QByteArray body;   // as it was sent
     QByteArray pretty; // the body as people like to read it
     QString note;      // why something is missing, or empty
+    bool versions = false; // whether there is one as it came and one as it was passed on
 };
 
 struct Listener
@@ -49,6 +50,88 @@ struct Browser
 // The same order as in the core.
 enum class SortBy { Id, Host, Method, Url, Params, Edited, Status, Length, Mime, Title, Notes, Tls, Ip, Time };
 
+struct InterceptRules
+{
+    bool enabled = false;
+    bool responses = false;
+    bool inScopeOnly = false;
+    bool skipStatic = true; // pictures, fonts, styles and scripts
+};
+
+// A message that waits in Intercept.
+struct HeldMessage
+{
+    quint64 id = 0;
+    quint64 exchange = 0; // its row
+    bool response = false;
+    QString method, url;
+    int status = 0;
+    quint64 length = 0;
+    qint64 sinceMs = 0;
+};
+
+struct ScopeRule
+{
+    bool enabled = true;
+    bool include = true;
+    QString text;
+    bool regex = false;
+
+    bool operator==(const ScopeRule &) const = default;
+};
+
+// Where a request goes, whatever it says itself.
+struct Target
+{
+    QString host;
+    quint16 port = 443;
+    bool tls = true;
+    bool otherSni = false; // the TLS handshake names `sni` and not the host, or nothing if that is empty
+    QString sni;
+
+    QString url() const
+    {
+        const QString shown = host.contains(QLatin1Char(':')) ? QStringLiteral("[%1]").arg(host) : host;
+        const bool usual = port == (tls ? 443 : 80);
+        return (tls ? QStringLiteral("https://") : QStringLiteral("http://")) + shown + (usual ? QString() : QStringLiteral(":%1").arg(port));
+    }
+    bool operator==(const Target &) const = default;
+};
+
+struct RepeaterRequest
+{
+    quint64 id = 0; // of its tab
+    QString name;
+    Target target;
+    QByteArray request;
+};
+
+struct RepeaterEntry
+{
+    quint64 id = 0; // 0 if there is none
+    Target target;
+    int status = 0; // 0 without an answer
+    quint64 length = 0;
+    QString tlsVersion, ip;
+    int totalMs = 0;
+    int redirects = 0;
+    QString problem;
+    qint64 sentMs = 0;
+};
+
+// The same order as in the core.
+enum class Redirects { Never, SameHost, InScope, Always };
+
+struct SendOptions
+{
+    bool updateLength = true;
+    bool closeConnection = false;
+    Redirects redirects = Redirects::Never;
+};
+
+// The same order as in the core.
+enum class Codec { Url, UrlAll, Html, Base64, Hex, Gzip };
+
 struct HistoryFilter
 {
     QString text;
@@ -56,6 +139,7 @@ struct HistoryFilter
     bool bodies = false;
     quint8 statuses = 0; // bits of the classes, or 0 for all
     quint8 mimes = 0;    // bits of the kinds, or 0 for all
+    bool inScope = false;
     SortBy sortBy = SortBy::Id;
     bool descending = false;
 

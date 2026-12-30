@@ -21,6 +21,12 @@ pub(crate) struct Place {
     pub tls: bool,
 }
 
+impl Place {
+    pub fn url(&self, target: &[u8]) -> String {
+        crate::store::url(self.tls, &self.host, self.port, &String::from_utf8_lossy(target))
+    }
+}
+
 pub(crate) struct Server {
     pub connection: Connection,
     pub place: Place,

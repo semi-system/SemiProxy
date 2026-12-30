@@ -2,6 +2,8 @@
 
 #include "Tokens.h"
 
+#include <QScopedValueRollback>
+
 #include <algorithm>
 
 using namespace Qt::StringLiterals;
@@ -50,6 +52,8 @@ MessageEditor::MessageEditor(QWidget *parent) : ScintillaEditBase(parent)
         const auto text = Scintilla::ModificationFlags::InsertText | Scintilla::ModificationFlags::DeleteText;
         if ((int(type) & int(text)) && (m_bodyStart < 0 || position <= m_bodyStart))
             m_bodyStart = -1;
+        if ((int(type) & int(text)) && !m_loading)
+            emit edited();
     });
 }
 
@@ -103,6 +107,7 @@ void MessageEditor::setBytes(const QByteArray &bytes, bool keepPlace)
         from = next;
     }
 
+    const QScopedValueRollback loading(m_loading, true);
     const bool readOnly = send(SCI_GETREADONLY);
     send(SCI_SETREADONLY, 0);
     send(SCI_SETUNDOCOLLECTION, 0);
@@ -180,6 +185,27 @@ bool MessageEditor::find(const QByteArray &text, bool forward)
 qsizetype MessageEditor::selectionStart() const
 {
     return send(SCI_GETSELECTIONSTART);
+}
+
+QByteArray MessageEditor::selection() const
+{
+    const sptr_t start = send(SCI_GETSELECTIONSTART);
+    return view(start, send(SCI_GETSELECTIONEND) - start).toByteArray();
+}
+
+void MessageEditor::replaceSelection(const QByteArray &bytes)
+{
+    const sptr_t start = send(SCI_GETSELECTIONSTART);
+    send(SCI_BEGINUNDOACTION);
+    send(SCI_TARGETFROMSELECTION);
+    send(SCI_REPLACETARGET, uptr_t(bytes.size()), sptr_t(bytes.constData()));
+    send(SCI_ENDUNDOACTION);
+    send(SCI_SETSEL, uptr_t(start), start + bytes.size());
+}
+
+void MessageEditor::undo()
+{
+    send(SCI_UNDO);
 }
 
 MessageEditor::Part MessageEditor::partAt(qsizetype position) const

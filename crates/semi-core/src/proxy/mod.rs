@@ -2,6 +2,7 @@
 
 pub(crate) mod connect;
 pub(crate) mod http;
+pub mod intercept;
 mod tunnel;
 
 use std::io;
@@ -13,6 +14,7 @@ use tokio::net::TcpListener;
 use tokio::sync::watch;
 use tokio::task::{JoinHandle, JoinSet};
 
+use self::intercept::Interceptor;
 use crate::ca::CertAuthority;
 use crate::store::Store;
 
@@ -53,9 +55,18 @@ enum Phase {
     Stopped,
 }
 
+/// What the proxy works with, and others as well.
+#[derive(Clone)]
+pub struct Services {
+    pub store: Arc<Store>,
+    pub ca: Arc<CertAuthority>,
+    pub interceptor: Arc<Interceptor>,
+}
+
 pub(crate) struct Context {
     store: Arc<Store>,
     ca: Arc<CertAuthority>,
+    interceptor: Arc<Interceptor>,
     passthrough: RwLock<Vec<String>>,
 }
 
@@ -76,8 +87,9 @@ impl Connection {
 
 impl Proxy {
     /// Starts everything that can be started. A port that is taken does not keep the others from working.
-    pub async fn start(config: ProxyConfig, store: Arc<Store>, ca: Arc<CertAuthority>) -> (Proxy, Vec<ListenResult>) {
-        let context = Arc::new(Context { store, ca, passthrough: RwLock::new(config.passthrough) });
+    pub async fn start(config: ProxyConfig, services: Services) -> (Proxy, Vec<ListenResult>) {
+        let Services { store, ca, interceptor } = services;
+        let context = Arc::new(Context { store, ca, interceptor, passthrough: RwLock::new(config.passthrough) });
         let mut proxy = Proxy { context, listeners: Vec::new(), retired: Vec::new() };
         let results = proxy.listen(config.listen).await;
         (proxy, results)

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use common::{Setup, expect, read, read_to_end};
-use semi_core::proxy::{Proxy, ProxyConfig};
+use semi_core::proxy::{Proxy, ProxyConfig, Services};
 use semi_core::store::{Side, State};
 use semi_testserver::{Script, TestServer};
 use tokio::io::AsyncWriteExt;
@@ -246,7 +246,8 @@ async fn stopping_ends_what_is_running() {
 async fn a_busy_port_does_not_keep_the_others_from_listening() {
     let setup = Setup::new().await;
     let config = ProxyConfig { listen: vec![setup.addr, "127.0.0.1:0".parse().unwrap()], passthrough: vec![] };
-    let (_proxy, results) = Proxy::start(config, Arc::clone(&setup.store), Arc::clone(&setup.ca)).await;
+    let (_proxy, results) =
+        Proxy::start(config, Services { store: setup.store.clone(), ca: setup.ca.clone(), interceptor: Arc::default() }).await;
     assert_eq!(results[0].wanted, setup.addr);
     assert!(results[0].bound.as_ref().unwrap_err().contains(&setup.addr.port().to_string()));
     assert!(results[1].bound.is_ok());

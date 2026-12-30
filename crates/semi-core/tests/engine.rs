@@ -9,8 +9,11 @@ use std::time::{Duration, Instant};
 
 use semi_core::engine::{Engine, Event};
 use semi_core::filter::{Column, Filter, Sort, status};
+use semi_core::proxy::intercept::{InterceptConfig, Verdict};
 use semi_core::sample;
-use semi_core::store::{Finish, Side, Start, State, Store};
+use semi_core::scope::{Scope, ScopeRule};
+use semi_core::sender::{Redirects, SendOptions, Target};
+use semi_core::store::{Finish, Side, Start, State, Store, Version};
 use tokio::runtime::Runtime;
 
 struct Setup {
@@ -396,4 +399,158 @@ fn a_part_of_something_compressed_is_not_called_damaged() {
         _ => None,
     });
     assert_eq!(note, "The server closed the connection before the end");
+}
+
+fn only(text: &str) -> Scope {
+    Scope { rules: vec![ScopeRule { enabled: true, include: true, text: text.into(), regex: false }] }
+}
+
+#[test]
+fn the_scope_belongs_to_the_project() {
+    let setup = setup();
+    setup.fill(20);
+    setup.engine.set_view(Filter { in_scope: true, ..Filter::default() }, Sort::default());
+    setup.wait_for_count(20);
+    setup.engine.set_scope(only("auth.example.test"));
+    setup.wait_for_count(2);
+    setup.fill(20);
+    setup.wait_for_count(4);
+    let path = setup.folder.path().join("one.semi");
+    opened(&setup, setup.engine.save_as(&path)).unwrap();
+    opened(&setup, setup.engine.new_project()).unwrap();
+    assert_eq!(setup.engine.scope(), Scope::default());
+    setup.fill(3);
+    setup.wait_for_count(3);
+    opened(&setup, setup.engine.open_project(&path)).unwrap();
+    assert_eq!(setup.engine.scope(), only("auth.example.test"));
+    setup.wait_for_count(4);
+}
+
+#[test]
+fn messages_that_wait_are_told() {
+    let setup = setup();
+    let proxy = setup.listen(&[any()])[0].clone().unwrap();
+    setup.engine.interceptor().configure(InterceptConfig { enabled: true, ..InterceptConfig::default() });
+    let visitor = std::thread::spawn(move || visit(proxy, b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"));
+    setup.wait(|event| (event == Event::HeldChanged).then_some(()));
+    let held = setup.engine.interceptor().held();
+    assert_eq!(held.len(), 1);
+    setup.engine.interceptor().answer(held[0].id, Verdict::Forward { edited: None, hold_response: false });
+    assert!(visitor.join().unwrap().starts_with(b"HTTP/1.1 200"));
+}
+
+fn server(answer: &'static [u8]) -> SocketAddr {
+    let listener = TcpListener::bind(any()).unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        while let Ok((mut stream, _)) = listener.accept() {
+            let _ = stream.read(&mut [0; 4096]);
+            let _ = stream.write_all(answer);
+        }
+    });
+    addr
+}
+
+fn sent(setup: &Setup, tab: u64) -> u64 {
+    setup.wait(|event| match event {
+        Event::RepeaterDone { tab: number, entry } if number == tab => Some(entry),
+        _ => None,
+    })
+}
+
+fn message(setup: &Setup, request: u64) -> semi_core::engine::MessageView {
+    setup.wait(|event| match event {
+        Event::MessageReady { request: number, view, .. } if number == request => Some(view),
+        _ => None,
+    })
+}
+
+#[test]
+fn the_repeater_sends_and_remembers() {
+    let setup = setup();
+    let addr = server(b"HTTP/1.1 200 OK\r\nContent-Length: 7\r\nContent-Type: application/json\r\n\r\n{\"a\":1}");
+    let target = Target { host: "127.0.0.1".into(), port: addr.port(), tls: false, sni: None };
+    let engine = &setup.engine;
+    let tab = engine.repeater_add(None, &target, b"GET /one HTTP/1.1\r\n\r\n").unwrap();
+    let options = SendOptions::default();
+    engine.repeater_send(tab, &target, b"GET /one HTTP/1.1\r\n\r\n", &options);
+    let first = sent(&setup, tab);
+    engine.repeater_send(tab, &target, b"POST /two HTTP/1.1\r\nContent-Length: 0\r\n\r\nabc", &options);
+    let second = sent(&setup, tab);
+    assert_eq!(engine.repeater_entries(tab), [first, second]);
+
+    let entry = engine.repeater_entry(second).unwrap();
+    assert_eq!((entry.target.clone(), entry.status, entry.length, entry.problem.clone()), (target.clone(), Some(200), 7, None));
+    let request = message(&setup, engine.load_entry(second, Side::Request));
+    // As it was written, and not as it was sent: that is what somebody goes on with.
+    assert_eq!([request.head, request.body].concat(), b"POST /two HTTP/1.1\r\nContent-Length: 0\r\n\r\nabc");
+    let answer = message(&setup, engine.load_entry(second, Side::Response));
+    assert_eq!(answer.pretty, b"{\n  \"a\": 1\n}");
+
+    engine.repeater_save(tab, "login", &target, b"draft").unwrap();
+    let path = setup.folder.path().join("one.semi");
+    opened(&setup, engine.save_as(&path)).unwrap();
+    opened(&setup, engine.new_project()).unwrap();
+    assert!(engine.repeater_tabs().is_empty());
+    opened(&setup, engine.open_project(&path)).unwrap();
+    let tabs = engine.repeater_tabs();
+    assert_eq!((tabs.len(), tabs[0].name.as_str(), tabs[0].request.as_slice()), (1, "login", &b"draft"[..]));
+    assert_eq!(engine.repeater_entries(tab), [first, second]);
+    engine.repeater_close(tab).unwrap();
+    assert!(engine.repeater_tabs().is_empty() && engine.repeater_entries(tab).is_empty());
+}
+
+#[test]
+fn what_cannot_be_sent_is_remembered_with_the_reason() {
+    let setup = setup();
+    let target = Target { host: "does-not-exist.invalid".into(), port: 80, tls: false, sni: None };
+    let tab = setup.engine.repeater_add(None, &target, b"").unwrap();
+    setup.engine.repeater_send(tab, &target, b"GET / HTTP/1.1\r\n\r\n", &SendOptions::default());
+    let entry = setup.engine.repeater_entry(sent(&setup, tab)).unwrap();
+    assert!(entry.status.is_none() && entry.problem.unwrap().contains("does-not-exist.invalid"));
+}
+
+#[test]
+fn sending_can_be_cancelled_and_tabs_do_not_wait_for_each_other() {
+    let setup = setup();
+    let silent = TcpListener::bind(any()).unwrap();
+    let place = |addr: SocketAddr| Target { host: "127.0.0.1".into(), port: addr.port(), tls: false, sni: None };
+    let (slow, fast) = (place(silent.local_addr().unwrap()), place(server(b"HTTP/1.1 204 No Content\r\n\r\n")));
+    let one = setup.engine.repeater_add(None, &slow, b"").unwrap();
+    let two = setup.engine.repeater_add(None, &fast, b"").unwrap();
+    let options = SendOptions { redirects: Redirects::Always, ..SendOptions::default() };
+    setup.engine.repeater_send(one, &slow, b"GET / HTTP/1.1\r\n\r\n", &options);
+    setup.engine.repeater_send(two, &fast, b"GET / HTTP/1.1\r\n\r\n", &options);
+    sent(&setup, two);
+    setup.engine.repeater_cancel(one);
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(setup.engine.repeater_entries(one).is_empty());
+    setup.engine.repeater_send(one, &fast, b"GET / HTTP/1.1\r\n\r\n", &options);
+    sent(&setup, one);
+}
+
+#[test]
+fn a_row_can_go_to_the_repeater() {
+    let setup = setup();
+    let store = setup.engine.store();
+    setup.runtime.block_on(async {
+        let head = b"POST /a HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec();
+        let start = Start { host: "x.test".into(), port: 8443, tls: true, method: "POST".into(), target: "/a".into(), head, started_ms: 0 };
+        let id = store.begin(start).await;
+        store.body(id, Side::Request, b"abc".to_vec()).await;
+        store.edited(id, Side::Request, b"GET /edited HTTP/1.1\r\n\r\n".to_vec(), vec![]).await;
+        store.flush().await;
+    });
+    setup.engine.repeater_from(1, Version::Original).unwrap();
+    setup.engine.repeater_from(1, Version::Edited).unwrap();
+    setup.fill(1);
+    setup.engine.repeater_from(2, Version::Edited).unwrap();
+    assert!(setup.engine.repeater_tabs()[2].request.starts_with(b"GET / HTTP/1.1\r\n"));
+    setup.engine.repeater_close(3).unwrap();
+    let tabs = setup.engine.repeater_tabs();
+    assert_eq!(tabs[0].target, Target { host: "x.test".into(), port: 8443, tls: true, sni: None });
+    // It can be sent as it is, without the chunks that are gone.
+    assert_eq!(tabs[0].request, b"POST /a HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\n\r\nabc");
+    assert_eq!(tabs[1].request, b"GET /edited HTTP/1.1\r\n\r\n");
+    assert_eq!(tabs.iter().map(|tab| tab.name.as_str()).collect::<Vec<_>>(), ["1", "2"]);
 }

@@ -7,6 +7,7 @@
 #include <QSet>
 
 #include <memory>
+#include <optional>
 
 // The core for the interface: calls go in, signals come out, always on the thread of this object. What takes time is answered by a
 // signal that has the number which the call returned.
@@ -26,9 +27,38 @@ public:
     qint64 total() const; // without the filter
     QList<HistoryRow> page(qint64 from, int count) const;
     qint64 position(quint64 id) const; // in the current view, or -1
-    quint64 loadMessage(quint64 id, bool response);
+    // `edited` is the message as it was passed on, if it was changed.
+    quint64 loadMessage(quint64 id, bool response, bool edited = false);
     void annotate(quint64 id, const QString &notes, int color);
     QString copyAsCurl(quint64 id) const;
+
+    void setIntercept(const InterceptRules &rules);
+    const InterceptRules &intercept() const { return m_intercept; }
+    const QList<HeldMessage> &held() const { return m_held; } // the oldest first
+    QByteArray heldContent(quint64 id) const;
+    void forward(quint64 id, const std::optional<QByteArray> &edited = {}, bool holdResponse = false);
+    void dropHeld(quint64 id);
+    void forwardAll();
+
+    QList<ScopeRule> scope() const;
+    void setScope(const QList<ScopeRule> &rules);
+    bool isInScope(const QString &url) const;
+    static QString scopeProblem(const ScopeRule &rule); // or nothing
+
+    QList<RepeaterRequest> repeaterTabs() const;
+    // The number of the new tab. Without a name it gets the next number for a name.
+    quint64 addRepeaterTab(const RepeaterRequest &request);
+    quint64 sendToRepeater(quint64 id, bool edited);
+    void saveRepeaterTab(const RepeaterRequest &request);
+    void closeRepeaterTab(quint64 tab);
+    void repeat(const RepeaterRequest &request, const SendOptions &options);
+    void cancelRepeat(quint64 tab);
+    QList<quint64> repeaterEntries(quint64 tab) const;
+    RepeaterEntry repeaterEntry(quint64 id) const;
+    quint64 loadRepeaterEntry(quint64 id, bool response);
+
+    static QByteArray encode(Codec codec, const QByteArray &bytes);
+    static QByteArray decode(Codec codec, const QByteArray &bytes, QString *error = nullptr);
 
     // Returns what is wrong with an address, or nothing.
     QString listen(const QStringList &addresses);
@@ -59,6 +89,11 @@ signals:
     void storeProblem(const QString &text);
     void storeSolved(); // but what was lost in between is lost
     void filterFailed(const QString &text);
+    void heldChanged();
+    void interceptChanged(); // the rules, or whether it is on
+    void scopeChanged();
+    void repeaterTabAdded(quint64 tab);
+    void repeaterDone(quint64 tab, quint64 entry);
     void messageReady(quint64 request, bool isResponse, const MessageView &message);
     // Another project is there, and all ids mean something else now. It comes before projectOpened.
     void projectChanged();
@@ -77,4 +112,6 @@ private:
     QSet<quint64> m_opening; // the requests that bring another project
     qint64 m_count = 0;
     QList<Listener> m_listeners;
+    QList<HeldMessage> m_held;
+    InterceptRules m_intercept;
 };

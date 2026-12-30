@@ -7,6 +7,7 @@ pub mod curl;
 pub mod engine;
 pub mod filter;
 pub mod proxy;
+pub mod repeater;
 pub mod sample;
 pub mod scope;
 pub mod sender;

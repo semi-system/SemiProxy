@@ -188,6 +188,7 @@ async fn a_disk_that_works_again_is_told() {
     exchange(&store, "/lost").await;
     store.flush().await;
     other.execute_batch("ALTER TABLE away RENAME TO exchange").unwrap();
+    tokio::time::sleep(Duration::from_millis(600)).await;
     let id = exchange(&store, "/kept").await;
     store.flush().await;
     assert_eq!((told.lock().unwrap().as_slice(), store.problem()), (&["problem", "solved"][..], None));

@@ -23,7 +23,13 @@ public:
     // Marks the next or the previous place, from the other end if there is none on this side. Upper and lower case are the same.
     bool find(const QByteArray &text, bool forward);
     qsizetype selectionStart() const;
+    QByteArray selection() const;
+    void replaceSelection(const QByteArray &bytes); // and it stays chosen
+    void undo();
     Part partAt(qsizetype position) const;
+
+signals:
+    void edited(); // by the user, and not by setBytes
 
 private:
     void applyColors();
@@ -33,4 +39,5 @@ private:
     QByteArrayView view(qsizetype from, qsizetype length) const;
 
     qsizetype m_bodyStart = -1; // unknown until somebody asks
+    bool m_loading = false;
 };

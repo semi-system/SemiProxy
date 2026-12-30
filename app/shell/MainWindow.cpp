@@ -3,6 +3,9 @@
 #include "BannerBar.h"
 #include "CoreClient.h"
 #include "HistoryPage.h"
+#include "InterceptPage.h"
+#include "RepeaterPage.h"
+#include "ScopePage.h"
 #include "SettingsDialog.h"
 #include "Tokens.h"
 
@@ -15,6 +18,7 @@
 #include <QMessageBox>
 #include <QPushButton>
 #include <QSettings>
+#include <QShortcut>
 #include <QStandardPaths>
 #include <QStatusBar>
 #include <QTabWidget>
@@ -99,6 +103,26 @@ void MainWindow::connectCore()
     m_history = new HistoryPage(m_core);
     setProxyPage(HttpHistory, m_history);
     connect(m_history, &HistoryPage::browserWanted, this, &MainWindow::openBrowser);
+    m_intercept = new InterceptPage(m_core);
+    setProxyPage(Intercept, m_intercept);
+    connect(m_intercept, &InterceptPage::browserWanted, this, &MainWindow::openBrowser);
+    connect(new QShortcut(Qt::CTRL | Qt::Key_T, this), &QShortcut::activated, m_intercept, &InterceptPage::toggle);
+    connect(m_core, &CoreClient::heldChanged, this, [this] {
+        const qsizetype held = m_core->held().size();
+        m_proxyTabs->setTabText(Intercept, held ? tr("Intercept (%1)").arg(held) : tr("Intercept"));
+    });
+    m_repeater = new RepeaterPage(m_core);
+    setTabPage(Repeater, m_repeater);
+    connect(m_core, &CoreClient::repeaterTabAdded, this, [this] {
+        // As in Burp one stays where one is, and sees that something is there.
+        if (currentTab() != Repeater)
+            m_tabs->setTabText(Repeater, tr("Repeater") + u" •"_s);
+    });
+    connect(m_tabs, &QTabWidget::currentChanged, this, [this](int tab) {
+        if (tab == Repeater)
+            m_tabs->setTabText(Repeater, tr("Repeater"));
+    });
+    setTabPage(Target, new ScopePage(m_core));
     connect(m_core, &CoreClient::listening, this, &MainWindow::showListeners);
     connect(m_core, &CoreClient::storeProblem, this, [this](const QString &text) {
         m_banners->show(u"store"_s, tr("New requests are not being saved to the project: %1").arg(text), {}, false);
@@ -223,12 +247,16 @@ void MainWindow::deleteLeftovers()
 
 void MainWindow::leaveProject(const std::function<void()> &then)
 {
-    if (!m_core || !m_core->isTemporary() || m_core->total() == 0)
+    if (m_repeater)
+        m_repeater->saveAll();
+    if (!m_core || !m_core->isTemporary() || (m_core->total() == 0 && m_repeater->tabs().isEmpty()))
         return then();
     QMessageBox box(QMessageBox::Question, QApplication::applicationName(), tr("Save the project?"),
                     QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel, this);
     box.button(QMessageBox::Discard)->setText(tr("Discard"));
-    box.setInformativeText(tr("It is temporary. Without saving, its %n request(s) are lost.", nullptr, int(m_core->total())));
+    box.setInformativeText(tr("It is temporary. Without saving, its %1 requests and %2 tabs of the Repeater are lost.")
+                               .arg(m_core->total())
+                               .arg(m_repeater->tabs().size()));
     box.setDefaultButton(QMessageBox::Save);
     switch (box.exec()) {
     case QMessageBox::Save:
@@ -261,6 +289,7 @@ void MainWindow::openPath(const QString &path)
 
 void MainWindow::saveAs()
 {
+    m_repeater->saveAll();
     const QString path = m_pickFile(true);
     if (path.isEmpty())
         m_afterSaving = nullptr;
@@ -295,6 +324,28 @@ void MainWindow::setProxyPage(ProxyTab tab, QWidget *page)
         m_proxyTabs->setCurrentIndex(tab);
 }
 
+void MainWindow::setTabPage(Tab tab, QWidget *page)
+{
+    const int current = m_tabs->currentIndex();
+    const QString name = m_tabs->tabText(tab);
+    QWidget *old = m_tabs->widget(tab);
+    m_tabs->removeTab(tab);
+    delete old;
+    m_tabs->insertTab(tab, page, name);
+    m_tabs->setCurrentIndex(current);
+}
+
+void MainWindow::showProxyTab(ProxyTab tab)
+{
+    m_tabs->setCurrentIndex(Proxy);
+    m_proxyTabs->setCurrentIndex(tab);
+}
+
+QString MainWindow::proxyTabText(ProxyTab tab) const
+{
+    return m_proxyTabs->tabText(tab);
+}
+
 void MainWindow::showTab(Tab tab)
 {
     m_tabs->setCurrentIndex(tab);
@@ -327,13 +378,52 @@ void MainWindow::makeProjectMenu()
     project->addAction(tr("E&xit"), this, &QWidget::close);
 }
 
+void MainWindow::makeRepeaterMenu()
+{
+    QMenu *menu = menuBar()->addMenu(tr("&Repeater"));
+    if (!m_repeater) {
+        menu->addAction(tr("Not available yet"))->setEnabled(false);
+        return;
+    }
+    const auto toggle = [&](const QString &name, bool SendOptions::*field) {
+        QAction *action = menu->addAction(name);
+        action->setCheckable(true);
+        action->setChecked(m_repeater->options().*field);
+        connect(action, &QAction::toggled, this, [this, field](bool on) {
+            SendOptions options = m_repeater->options();
+            options.*field = on;
+            m_repeater->setOptions(options);
+        });
+    };
+    toggle(tr("Update &Content-Length"), &SendOptions::updateLength);
+    toggle(tr("Close the connection &afterwards"), &SendOptions::closeConnection);
+    QMenu *redirects = menu->addMenu(tr("&Follow redirections"));
+    auto *choices = new QActionGroup(redirects);
+    for (const auto &[choice, name] : {std::pair(Redirects::Never, tr("&Never")), std::pair(Redirects::SameHost, tr("&On-site only")),
+                                       std::pair(Redirects::InScope, tr("&In-scope only")), std::pair(Redirects::Always, tr("&Always"))}) {
+        QAction *action = redirects->addAction(name, this, [this, choice] {
+            SendOptions options = m_repeater->options();
+            options.redirects = choice;
+            m_repeater->setOptions(options);
+        });
+        action->setCheckable(true);
+        action->setChecked(m_repeater->options().redirects == choice);
+        choices->addAction(action);
+    }
+    menu->addSeparator();
+    menu->addAction(tr("New &request"), this, [this] {
+        showTab(Repeater);
+        m_repeater->addEmpty();
+    });
+}
+
 void MainWindow::makeMenus()
 {
     makeProjectMenu();
 
     // Filled by the tools themselves once they are there.
     menuBar()->addMenu(tr("&Intruder"))->addAction(tr("Not available yet"))->setEnabled(false);
-    menuBar()->addMenu(tr("&Repeater"))->addAction(tr("Not available yet"))->setEnabled(false);
+    makeRepeaterMenu();
 
     QMenu *view = menuBar()->addMenu(tr("&View"));
     QMenu *themes = view->addMenu(tr("&Theme"));

@@ -78,7 +78,7 @@ qt_add_resources(app_theme fonts PREFIX /fonts BASE app/fonts FILES
 qt_add_library(app_editor STATIC app/editor/MessageEditor.cpp app/editor/MessageEditor.h app/editor/HexView.cpp app/editor/HexView.h
   app/editor/MessagePane.cpp app/editor/MessagePane.h)
 target_include_directories(app_editor PUBLIC app/editor app/core)
-target_link_libraries(app_editor PUBLIC app_theme scintilla)
+target_link_libraries(app_editor PUBLIC app_theme app_core scintilla)
 
 qt_add_library(app_history STATIC app/history/HistoryModel.cpp app/history/HistoryModel.h app/history/HistoryPage.cpp app/history/HistoryPage.h)
 target_include_directories(app_history PUBLIC app/history)
@@ -88,9 +88,15 @@ qt_add_library(app_settings STATIC app/settings/AppSettings.cpp app/settings/App
 target_include_directories(app_settings PUBLIC app/settings)
 target_link_libraries(app_settings PUBLIC app_theme app_core Qt6::Network)
 
+qt_add_library(app_tools STATIC app/intercept/InterceptPage.cpp app/intercept/InterceptPage.h
+  app/repeater/RepeaterPage.cpp app/repeater/RepeaterPage.h app/repeater/RepeaterTab.cpp app/repeater/RepeaterTab.h
+  app/repeater/TargetDialog.cpp app/repeater/TargetDialog.h app/target/ScopePage.cpp app/target/ScopePage.h)
+target_include_directories(app_tools PUBLIC app/intercept app/repeater app/target)
+target_link_libraries(app_tools PUBLIC app_editor app_core)
+
 qt_add_library(app_shell STATIC app/shell/BannerBar.cpp app/shell/BannerBar.h app/shell/MainWindow.cpp app/shell/MainWindow.h)
 target_include_directories(app_shell PUBLIC app/shell)
-target_link_libraries(app_shell PUBLIC app_history app_settings)
+target_link_libraries(app_shell PUBLIC app_history app_settings app_tools)
 
 qt_add_executable(semiproxy WIN32 app/main.cpp)
 target_link_libraries(semiproxy PRIVATE app_shell)
@@ -111,6 +117,7 @@ app_test(tst_theme app_shell)
 app_test(tst_editor app_editor)
 app_test(tst_history app_history)
 app_test(tst_project app_shell)
+app_test(tst_tools app_shell Qt6::Network)
 # The application itself, from the command line to the first picture of its window.
 add_test(NAME starts COMMAND semiproxy --demo 200 --data "${CMAKE_BINARY_DIR}/started" --screenshot "${CMAKE_BINARY_DIR}/started.png")
 set_tests_properties(starts PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_FORCE_STDERR_LOGGING=1;LSAN_OPTIONS=suppressions=${CMAKE_SOURCE_DIR}/tools/lsan.supp" TIMEOUT 30)

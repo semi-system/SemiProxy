@@ -1,6 +1,7 @@
 #include "AppSettings.h"
 #include "BannerBar.h"
 #include "CoreClient.h"
+#include "HistoryPage.h"
 #include "MainWindow.h"
 #include "SettingsDialog.h"
 #include "Tokens.h"
@@ -64,7 +65,7 @@ private slots:
         QVERIFY(!m_window->windowTitle().contains(u"Dự án"_s));
         trigger(u"Open project"_s);
         QTRY_COMPARE(m_core->count(), 20);
-        QCOMPARE(m_window->findChild<QTableView *>()->model()->index(12, 3).data().toString(), u"/api/v1/checkout"_s);
+        QCOMPARE(m_window->findChild<HistoryPage *>()->findChild<QTableView *>()->model()->index(12, 3).data().toString(), u"/api/v1/checkout"_s);
         QVERIFY(m_window->windowTitle().startsWith(u"Dự án"_s));
         QCOMPARE(AppSettings::load().recentProjects, QStringList{path});
         // The reminder comes once.

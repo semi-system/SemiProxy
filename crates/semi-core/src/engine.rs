@@ -1,6 +1,6 @@
 //! Puts everything together for the interface. Nothing here makes the interface wait for the network, and results come as events.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::net::SocketAddr;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
@@ -10,15 +10,20 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use semi_http::{Problem, decode_body, parse_head, pretty_body};
+use semi_http::{Problem, decode_body, fit_length, message_parts, parse_head, pretty_body};
 use tokio::runtime::{Handle, Runtime};
+use tokio::task::AbortHandle;
 
 use crate::browser::{self, BrowserError};
 use crate::ca::CertAuthority;
 use crate::curl::to_curl;
 use crate::filter::{Cancel, Column, Filter, FilterError, Sort};
-use crate::proxy::{ListenResult, Proxy, ProxyConfig};
-use crate::store::{Change, DEFAULT_BODY_LIMIT, Row, Side, State, Store, StoreError};
+use crate::proxy::intercept::Interceptor;
+use crate::proxy::{ListenResult, Proxy, ProxyConfig, Services};
+use crate::repeater::{self, Entry, Tab};
+use crate::scope::Scope;
+use crate::sender::{SendOptions, Target, send};
+use crate::store::{Change, DEFAULT_BODY_LIMIT, Message, Row, Side, State, Store, StoreError, Version};
 
 /// The interface is not woken more often than it can draw something new.
 const WAKE_EVERY: Duration = Duration::from_millis(33);
@@ -42,6 +47,13 @@ pub enum Event {
     /// It can again, but what was lost in between is lost.
     StoreSolved,
     FilterFailed(String),
+    /// Other messages wait in Intercept than before.
+    HeldChanged,
+    /// Something was sent, and is now the last entry of its tab.
+    RepeaterDone {
+        tab: u64,
+        entry: u64,
+    },
     MessageReady {
         request: u64,
         side: Side,
@@ -68,6 +80,8 @@ pub struct MessageView {
     pub pretty: Vec<u8>,
     /// Why something is missing, or empty.
     pub note: String,
+    /// Whether there are two versions of it: as it came, and as it was passed on.
+    pub versions: bool,
 }
 
 pub struct Engine {
@@ -79,6 +93,7 @@ pub struct Engine {
 struct Shared {
     folder: PathBuf,
     ca: Arc<CertAuthority>,
+    interceptor: Arc<Interceptor>,
     handle: Handle,
     project: Mutex<Project>,
     /// Whoever holds it is the only one to change the project, until the one before is closed.
@@ -93,6 +108,9 @@ struct Shared {
     view: Arc<View>,
     work: mpsc::Sender<Work>,
     requests: AtomicU64,
+    /// What the tabs of the repeater are waiting for.
+    sending: Mutex<HashMap<u64, AbortHandle>>,
+    last_view: Mutex<(Filter, Sort)>,
 }
 
 struct Project {
@@ -117,6 +135,7 @@ impl Engine {
         let shared = Arc::new(Shared {
             folder: folder.to_owned(),
             ca: Arc::new(ca),
+            interceptor: Arc::default(),
             handle: runtime.handle().clone(),
             project: Mutex::new(Project { number: 0, store: store.clone() }),
             changing: Mutex::default(),
@@ -128,8 +147,12 @@ impl Engine {
             view: view.clone(),
             work,
             requests: AtomicU64::new(1),
+            sending: Mutex::default(),
+            last_view: Mutex::default(),
         });
         shared.watch(&store, 0);
+        let told = events.clone();
+        shared.interceptor.observe(move || told.add(|waiting| waiting.held = true));
         let mut viewer = Viewer {
             events,
             view,
@@ -177,8 +200,118 @@ impl Engine {
     }
 
     pub fn set_view(&self, filter: Filter, sort: Sort) {
+        *locked(&self.shared.last_view) = (filter.clone(), sort);
         let cancel = self.shared.view.next_search();
         let _ = self.shared.work.send(Work::View(filter, sort, cancel));
+    }
+
+    pub fn interceptor(&self) -> &Interceptor {
+        &self.shared.interceptor
+    }
+
+    /// The scope of the project.
+    pub fn scope(&self) -> Scope {
+        self.store().scope()
+    }
+
+    pub fn set_scope(&self, scope: Scope) {
+        let text = scope.to_json();
+        // Everybody who looks it up has to find the new one.
+        let _ = self.store().write(move |connection| {
+            connection.execute("INSERT INTO setting(key, value) VALUES ('scope', ?1) ON CONFLICT(key) DO UPDATE SET value = ?1", [text])?;
+            Ok(())
+        });
+        self.shared.interceptor.set_scope(scope);
+        let (filter, sort) = locked(&self.shared.last_view).clone();
+        if filter.in_scope {
+            self.set_view(filter, sort);
+        }
+    }
+
+    pub fn repeater_tabs(&self) -> Vec<Tab> {
+        repeater::tabs(&self.store()).unwrap_or_default()
+    }
+
+    /// Without a name it gets the next number.
+    pub fn repeater_add(&self, name: Option<&str>, target: &Target, request: &[u8]) -> Result<u64, StoreError> {
+        repeater::add(&self.store(), name, target, request)
+    }
+
+    /// A tab with the request of a row, ready to be sent.
+    pub fn repeater_from(&self, id: u64, version: Version) -> Result<u64, StoreError> {
+        let store = self.store();
+        let row = store.rows(&[id])?.pop().ok_or_else(|| StoreError::Io("The request is gone".into()))?;
+        let message = match store.message_of(id, Side::Request, version)? {
+            Some(message) => message,
+            // It was passed on as it came.
+            None => store.message(id, Side::Request)?,
+        };
+        let target = Target { host: row.host, port: row.port, tls: row.tls, sni: None };
+        repeater::add(&store, None, &target, &fit_length(&[message.head, message.body].concat()))
+    }
+
+    pub fn repeater_save(&self, tab: u64, name: &str, target: &Target, request: &[u8]) -> Result<(), StoreError> {
+        repeater::save(&self.store(), tab, name, target, request)
+    }
+
+    pub fn repeater_close(&self, tab: u64) -> Result<(), StoreError> {
+        self.repeater_cancel(tab);
+        repeater::close(&self.store(), tab)
+    }
+
+    /// Ends with [`Event::RepeaterDone`], unless it is cancelled. A tab only waits for its last request.
+    pub fn repeater_send(&self, tab: u64, target: &Target, request: &[u8], options: &SendOptions) {
+        let (store, shared) = (self.store(), self.shared.clone());
+        let (target, request) = (target.clone(), request.to_vec());
+        let options = SendOptions { body_limit: shared.body_limit.load(Ordering::Relaxed), ..options.clone() };
+        let task = self.shared.handle.spawn(async move {
+            let begun = Instant::now();
+            let result = send(&target, &request, &options, &store.scope()).await;
+            let total_ms = u32::try_from(begun.elapsed().as_millis()).unwrap_or(u32::MAX);
+            let events = shared.events.clone();
+            let _ = tokio::task::spawn_blocking(move || match repeater::remember(&store, tab, &target, request, result, total_ms) {
+                Ok(Some(entry)) => events.push(Event::RepeaterDone { tab, entry }),
+                Ok(None) => {}
+                Err(error) => events.push(Event::StoreProblem(error.to_string())),
+            })
+            .await;
+        });
+        if let Some(before) = locked(&self.shared.sending).insert(tab, task.abort_handle()) {
+            before.abort();
+        }
+    }
+
+    pub fn repeater_cancel(&self, tab: u64) {
+        if let Some(sending) = locked(&self.shared.sending).remove(&tab) {
+            sending.abort();
+        }
+    }
+
+    /// Everything that was sent from a tab, the oldest first.
+    pub fn repeater_entries(&self, tab: u64) -> Vec<u64> {
+        repeater::entries(&self.store(), tab).unwrap_or_default()
+    }
+
+    pub fn repeater_entry(&self, id: u64) -> Option<Entry> {
+        repeater::entry(&self.store(), id).ok().flatten()
+    }
+
+    /// Brings a message of an entry with [`Event::MessageReady`].
+    pub fn load_entry(&self, id: u64, side: Side) -> u64 {
+        let store = self.store();
+        self.in_background(move |shared, request| {
+            let failed = |error: StoreError| error.to_string();
+            let entry = repeater::entry(&store, id).map_err(failed)?.ok_or("The entry is gone")?;
+            let (sent, head, body) = store.read(|connection| repeater::messages(connection, id)).map_err(failed)?.unwrap_or_default();
+            let view = if side == Side::Request {
+                let (head, body) = message_parts(&sent);
+                make_view(Message { head: head.to_vec(), body: body.to_vec(), cut: false }, true, None)
+            } else {
+                make_view(Message { head, body, cut: entry.cut }, entry.problem.is_none(), entry.problem)
+            };
+            shared.events.push(Event::MessageReady { request, side, view });
+            Ok(())
+        })
     }
 
     /// Some rows of the current view.
@@ -198,9 +331,20 @@ impl Engine {
 
     /// Brings a message with [`Event::MessageReady`]. Returns the number of the request.
     pub fn load_message(&self, id: u64, side: Side) -> u64 {
+        self.load_version(id, side, Version::Original)
+    }
+
+    /// The same for a message as it was passed on, or as it came if it was not changed.
+    pub fn load_version(&self, id: u64, side: Side, version: Version) -> u64 {
         let store = self.store();
         self.in_background(move |shared, request| {
-            let view = view_message(&store, id, side).map_err(|error| error.to_string())?;
+            let edited = store.message_of(id, side, Version::Edited).map_err(|error| error.to_string())?;
+            let versions = edited.is_some();
+            let view = match edited {
+                Some(message) if version == Version::Edited => make_view(message, true, None),
+                _ => view_message(&store, id, side).map_err(|error| error.to_string())?,
+            };
+            let view = MessageView { versions, ..view };
             shared.events.push(Event::MessageReady { request, side, view });
             Ok(())
         })
@@ -342,6 +486,10 @@ impl Shared {
             let old = std::mem::replace(&mut *project, Project { number, store: store.clone() });
             self.view.next_search();
             locked(&self.view.ids).clear();
+            for (_, sending) in locked(&self.sending).drain() {
+                sending.abort();
+            }
+            self.interceptor.set_scope(store.scope());
             let _ = self.work.send(Work::Project(number, store.clone()));
             self.watch(&store, number);
             old
@@ -368,7 +516,8 @@ impl Shared {
             proxy.listen(config.listen).await
         } else {
             let store = locked(&self.project).store.clone();
-            let (started, results) = Proxy::start(config, store, self.ca.clone()).await;
+            let services = Services { store, ca: self.ca.clone(), interceptor: self.interceptor.clone() };
+            let (started, results) = Proxy::start(config, services).await;
             *proxy = Some(started);
             results
         };
@@ -397,10 +546,15 @@ impl Shared {
 fn view_message(store: &Store, id: u64, side: Side) -> Result<MessageView, StoreError> {
     let message = store.message(id, side)?;
     let row = store.rows(&[id])?.pop();
+    let done = row.as_ref().is_some_and(|row| row.state == State::Done);
+    let error = row.filter(|_| side == Side::Response && !done).and_then(|row| row.error);
+    Ok(make_view(message, done, error))
+}
+
+/// `done` if there is nothing more to come, and `problem` is what is known to be wrong already.
+fn make_view(message: Message, done: bool, problem: Option<String>) -> MessageView {
     let encoding = parse_head(&message.head).ok().flatten().and_then(|head| head.header("Content-Encoding").map(<[u8]>::to_vec));
     let decoded = decode_body(encoding.as_deref(), &message.body, SHOWN);
-
-    let done = row.as_ref().is_some_and(|row| row.state == State::Done);
     let mut notes = Vec::new();
     if message.cut {
         notes.push(format!("Only the first {} are kept", amount(message.body.len())));
@@ -412,10 +566,8 @@ fn view_message(store: &Store, id: u64, side: Side) -> Result<MessageView, Store
         Some(Problem::UnknownEncoding(name)) => notes.push(format!("Compressed with {name}, which SemiProxy cannot open")),
         _ => {}
     }
-    if let Some(error) = row.filter(|row| side == Side::Response && row.state != State::Done).and_then(|row| row.error) {
-        notes.push(error);
-    }
-    Ok(MessageView { head: message.head, pretty: pretty_body(&decoded.bytes), body: message.body, note: notes.join(". ") })
+    notes.extend(problem);
+    MessageView { head: message.head, pretty: pretty_body(&decoded.bytes), body: message.body, note: notes.join(". "), versions: false }
 }
 
 fn amount(bytes: usize) -> String {
@@ -438,6 +590,7 @@ struct Waiting {
     events: Vec<Event>,
     rows: BTreeSet<u64>,
     count: Option<u64>,
+    held: bool,
     /// It was woken, and has not come yet.
     woken: bool,
     /// It will be woken in a moment.
@@ -482,6 +635,9 @@ impl Events {
         let mut waiting = locked(&self.waiting);
         waiting.woken = false;
         let mut events = std::mem::take(&mut waiting.events);
+        if std::mem::take(&mut waiting.held) {
+            events.push(Event::HeldChanged);
+        }
         events.extend(waiting.count.take().map(|count| Event::ViewChanged { count }));
         events.extend(std::mem::take(&mut waiting.rows).into_iter().map(Event::RowChanged));
         events

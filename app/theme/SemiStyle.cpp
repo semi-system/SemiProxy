@@ -167,6 +167,18 @@ void SemiStyle::drawPrimitive(PrimitiveElement element, const QStyleOption *opti
     case PE_IndicatorSpinUp:
         arrow(painter, QRectF(option->rect).center(), element == PE_IndicatorArrowDown || element == PE_IndicatorSpinDown, enabled ? t.dim : t.line);
         return;
+    case PE_IndicatorTabClose: {
+        const QPointF middle = QRectF(option->rect).center();
+        if (hover)
+            box(painter, option->rect, t.line, QColor());
+        painter->save();
+        painter->setRenderHint(QPainter::Antialiasing);
+        painter->setPen(QPen(hover ? t.ink : t.dim, 1.4, Qt::SolidLine, Qt::RoundCap));
+        painter->drawLine(middle + QPointF(-3.5, -3.5), middle + QPointF(3.5, 3.5));
+        painter->drawLine(middle + QPointF(-3.5, 3.5), middle + QPointF(3.5, -3.5));
+        painter->restore();
+        return;
+    }
     case PE_IndicatorHeaderArrow:
         return; // It is drawn together with the text, which has to make room for it.
     case PE_FrameTabBarBase:
@@ -215,7 +227,9 @@ void SemiStyle::drawControl(ControlElement element, const QStyleOption *option, 
         const bool on = option->state & State_Selected;
         painter->save();
         painter->setPen(!enabled ? t.line : on || hover ? t.ink : t.dim);
-        painter->drawText(option->rect, Qt::AlignCenter | Qt::TextShowMnemonic, tab->text);
+        // Beside the button that closes it, if there is one.
+        const QRect room = option->rect.adjusted(0, 0, tab->rightButtonSize.width() > 0 ? -tab->rightButtonSize.width() - 4 : 0, 0);
+        painter->drawText(room, Qt::AlignCenter | Qt::TextShowMnemonic, tab->text);
         painter->restore();
         return;
     }

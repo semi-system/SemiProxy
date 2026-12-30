@@ -5,7 +5,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use semi_core::ca::CertAuthority;
-use semi_core::proxy::{Proxy, ProxyConfig};
+use semi_core::proxy::intercept::Interceptor;
+use semi_core::proxy::{Proxy, ProxyConfig, Services};
 use semi_core::store::{Message, Row, Side, State, Store};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -14,6 +15,7 @@ pub struct Setup {
     pub store: Arc<Store>,
     pub ca: Arc<CertAuthority>,
     pub proxy: Proxy,
+    pub interceptor: Arc<Interceptor>,
     pub addr: SocketAddr,
     _folder: tempfile::TempDir,
 }
@@ -31,9 +33,11 @@ impl Setup {
             listen: vec!["127.0.0.1:0".parse().unwrap()],
             passthrough: passthrough.iter().map(|host| (*host).to_owned()).collect(),
         };
-        let (proxy, results) = Proxy::start(config, store.clone(), ca.clone()).await;
+        let interceptor = Arc::new(Interceptor::default());
+        let services = Services { store: store.clone(), ca: ca.clone(), interceptor: interceptor.clone() };
+        let (proxy, results) = Proxy::start(config, services).await;
         let addr = results[0].bound.clone().unwrap();
-        Setup { store, ca, proxy, addr, _folder: folder }
+        Setup { store, ca, proxy, interceptor, addr, _folder: folder }
     }
 
     pub async fn client(&self) -> TcpStream {

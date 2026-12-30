@@ -17,6 +17,7 @@
 #include <QPushButton>
 #include <QScrollBar>
 #include <QSettings>
+#include <QShortcut>
 #include <QSplitter>
 #include <QStackedWidget>
 #include <QStyledItemDelegate>
@@ -150,14 +151,31 @@ HistoryPage::HistoryPage(CoreClient *core, QWidget *parent)
     connect(core, &CoreClient::messageReady, this, [this](quint64 request, bool, const MessageView &message) {
         // Only the last ones that were asked for: the user may have gone on already.
         const auto which = m_sameRow ? MessagePane::SameMessage : MessagePane::AnotherMessage;
-        if (request == m_requestLoad)
+        if (request == m_requestLoad) {
             m_request->setMessage(message, which);
-        else if (request == m_responseLoad)
+            m_request->setVersions(message.versions, m_editedRequest);
+        } else if (request == m_responseLoad) {
             m_response->setMessage(message, which);
-        else
+            m_response->setVersions(message.versions, m_editedResponse);
+        } else {
             return;
+        }
         loaded();
     });
+    connect(m_request, &MessagePane::versionChosen, this, [this](bool edited) {
+        m_editedRequest = edited;
+        loadMessages(true);
+    });
+    connect(m_response, &MessagePane::versionChosen, this, [this](bool edited) {
+        m_editedResponse = edited;
+        loadMessages(true);
+    });
+    for (MessagePane *pane : {m_request, m_response}) {
+        connect(pane, &MessagePane::menuWanted, this, [this](QMenu *menu) {
+            menu->addAction(tr("Send to Repeater") + u'\t' + tr("Ctrl+R"), this, &HistoryPage::sendToRepeater)->setEnabled(m_id != 0);
+        });
+    }
+    connect(new QShortcut(Qt::CTRL | Qt::Key_R, this), &QShortcut::activated, this, &HistoryPage::sendToRepeater);
     connect(core, &CoreClient::failed, this, [this](quint64 request) {
         if (request == m_requestLoad || request == m_responseLoad)
             loaded();
@@ -201,11 +219,14 @@ void HistoryPage::makeBar()
     m_text->setObjectName(u"filter"_s);
     m_text->setPlaceholderText(tr("Filter by words, such as: orders 403 POST"));
     m_text->setClearButtonEnabled(true);
+    m_inScope = new QPushButton(tr("In scope"));
+    m_inScope->setObjectName(u"inScope"_s);
+    m_inScope->setToolTip(tr("Show only what is in scope, see Target"));
     m_regex = new QPushButton(tr("Regex"));
     m_regex->setObjectName(u"regex"_s);
     m_bodies = new QPushButton(tr("Search messages"));
     m_bodies->setToolTip(tr("Look into headers and bodies as well, which takes longer"));
-    for (QPushButton *button : {m_regex, m_bodies}) {
+    for (QPushButton *button : {m_inScope, m_regex, m_bodies}) {
         button->setCheckable(true);
         connect(button, &QPushButton::toggled, this, &HistoryPage::applyFilter);
     }
@@ -232,7 +253,7 @@ void HistoryPage::makeBar()
 
     row->addWidget(m_text, 1);
     row->addWidget(m_problem);
-    for (QPushButton *button : {m_regex, m_bodies, m_statuses, m_mimes})
+    for (QPushButton *button : {m_inScope, m_regex, m_bodies, m_statuses, m_mimes})
         row->addWidget(button);
     row->addWidget(m_count);
     row->addWidget(browser);
@@ -315,6 +336,7 @@ void HistoryPage::applyFilter()
     filter.text = m_text->text();
     filter.regex = m_regex->isChecked();
     filter.bodies = m_bodies->isChecked();
+    filter.inScope = m_inScope->isChecked();
     filter.statuses = bitsOf(m_statuses);
     filter.mimes = bitsOf(m_mimes);
     const auto name = [](const QString &name, quint8 bits) { return bits ? u"%1 (%2)"_s.arg(name).arg(qPopulationCount(bits)) : name; };
@@ -327,8 +349,9 @@ void HistoryPage::applyFilter()
 void HistoryPage::clearFilter()
 {
     {
-        const QSignalBlocker text(m_text), regex(m_regex), bodies(m_bodies);
+        const QSignalBlocker text(m_text), inScope(m_inScope), regex(m_regex), bodies(m_bodies);
         m_text->clear();
+        m_inScope->setChecked(false);
         m_regex->setChecked(false);
         m_bodies->setChecked(false);
         for (const QPushButton *button : {m_statuses, m_mimes}) {
@@ -376,6 +399,7 @@ void HistoryPage::choose(const QModelIndex &index)
     if (id == m_id)
         return;
     m_id = id;
+    m_editedRequest = m_editedResponse = true;
     loadMessages();
 }
 
@@ -394,8 +418,8 @@ void HistoryPage::loadMessages(bool again)
     m_again = false;
     m_loading = 2;
     m_shown = m_model->row(int(m_core->position(m_id)));
-    m_requestLoad = m_core->loadMessage(m_id, false);
-    m_responseLoad = m_core->loadMessage(m_id, true);
+    m_requestLoad = m_core->loadMessage(m_id, false, m_editedRequest);
+    m_responseLoad = m_core->loadMessage(m_id, true, m_editedResponse);
 }
 
 void HistoryPage::annotateCurrent(const QString &notes, int color)
@@ -428,10 +452,12 @@ void HistoryPage::openMenu(const QPoint &place)
         return;
     const HistoryRow row = m_model->row(index.row());
     QMenu menu;
-    // In the places where Burp has them, so that hands find them once they work.
-    menu.addAction(tr("Add to scope"))->setEnabled(false);
+    // In the places where Burp has them, so that hands find them.
+    menu.addAction(tr("Add to scope"), this, [this, row] { addToScope(row, true); });
+    menu.addAction(tr("Exclude from scope"), this, [this, row] { addToScope(row, false); });
     menu.addSeparator();
-    for (const auto &[name, key] : {std::pair(tr("Send to Intruder"), tr("Ctrl+I")), std::pair(tr("Send to Repeater"), tr("Ctrl+R")),
+    menu.addAction(tr("Send to Repeater") + u'\t' + tr("Ctrl+R"), this, &HistoryPage::sendToRepeater);
+    for (const auto &[name, key] : {std::pair(tr("Send to Intruder"), tr("Ctrl+I")),
                                     std::pair(tr("Send to Comparer"), QString()), std::pair(tr("Send to Decoder"), QString())})
         menu.addAction(key.isEmpty() ? name : name + u'\t' + key)->setEnabled(false);
     menu.addSeparator();
@@ -450,6 +476,26 @@ void HistoryPage::openMenu(const QPoint &place)
     menu.addAction(tr("Copy URL"), this, [row] { QGuiApplication::clipboard()->setText(row.url); });
     menu.addAction(tr("Copy as curl command (bash)"), this, [this, row] { QGuiApplication::clipboard()->setText(m_core->copyAsCurl(row.id)); });
     menu.exec(m_table->viewport()->mapToGlobal(place));
+}
+
+void HistoryPage::sendToRepeater()
+{
+    if (m_id)
+        m_core->sendToRepeater(m_id, m_editedRequest);
+}
+
+void HistoryPage::addToScope(const HistoryRow &row, bool include)
+{
+    ScopeRule rule;
+    rule.include = include;
+    rule.text = row.url.left(row.url.indexOf(u'/', 8) + 1);
+    QList<ScopeRule> rules = m_core->scope();
+    // Excluding wins, so what was excluded before has to go to be in scope again.
+    if (include)
+        rules.removeIf([&](const ScopeRule &other) { return !other.include && !other.regex && other.text == rule.text; });
+    if (!rules.contains(rule))
+        rules << rule;
+    m_core->setScope(rules);
 }
 
 void HistoryPage::editNotes()

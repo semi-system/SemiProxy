@@ -99,6 +99,66 @@ private slots:
         QCOMPARE(m_core->count(), 1);
     }
 
+    void aHeldRequestIsShownAndChanged()
+    {
+        const quint16 proxy = startListening();
+        InterceptRules rules;
+        rules.enabled = true;
+        m_core->setIntercept(rules);
+        const auto client = ask(proxy);
+        QTRY_COMPARE(m_core->held().size(), 1);
+        const HeldMessage held = m_core->held().first();
+        QCOMPARE(held.method, u"GET"_s);
+        QVERIFY(held.url.endsWith(u"/a"_s) && !held.response);
+        QCOMPARE(m_core->heldContent(held.id), QByteArray("GET /a HTTP/1.1\r\n\r\n"));
+        m_core->forward(held.id, QByteArray("GET /changed HTTP/1.1\r\n\r\n"));
+        QVERIFY(m_origin.waitForNewConnection(5000));
+        QTcpSocket *server = m_origin.nextPendingConnection();
+        QVERIFY(server->waitForReadyRead(5000));
+        QCOMPARE(server->readAll(), QByteArray("GET /changed HTTP/1.1\r\n\r\n"));
+        QTRY_VERIFY(m_core->held().isEmpty());
+    }
+
+    void theRepeaterAnswers()
+    {
+        QSignalSpy added(m_core.get(), &CoreClient::repeaterTabAdded), done(m_core.get(), &CoreClient::repeaterDone);
+        RepeaterRequest request;
+        request.target = {u"127.0.0.1"_s, m_origin.serverPort(), false, false, {}};
+        request.request = QByteArray("GET /\0 HTTP/1.1\r\n\r\n", 19);
+        request.id = m_core->addRepeaterTab(request);
+        QCOMPARE(added.count(), 1);
+        m_core->repeat(request, {});
+        QVERIFY(m_origin.waitForNewConnection(5000));
+        QTcpSocket *server = m_origin.nextPendingConnection();
+        QVERIFY(server->waitForReadyRead(5000));
+        QCOMPARE(server->readAll(), request.request);
+        server->write("HTTP/1.1 418 No\r\nContent-Length: 0\r\n\r\n");
+        QVERIFY(done.wait(5000));
+        QCOMPARE(done.first().first().toULongLong(), request.id);
+        const QList<quint64> entries = m_core->repeaterEntries(request.id);
+        QCOMPARE(entries, QList<quint64>{done.first().last().toULongLong()});
+        QCOMPARE(m_core->repeaterEntry(entries.first()).status, 418);
+        QCOMPARE(m_core->repeaterTabs().first().request, request.request);
+        QCOMPARE(m_core->repeaterTabs().first().name, u"1"_s);
+    }
+
+    void scopeAndCodecs()
+    {
+        QVERIFY(m_core->isInScope(u"https://a.test/"_s));
+        const QList<ScopeRule> rules{{true, true, u"b.test"_s, false}};
+        m_core->setScope(rules);
+        QCOMPARE(m_core->scope(), rules);
+        QVERIFY(!m_core->isInScope(u"https://a.test/"_s) && m_core->isInScope(u"https://b.test/"_s));
+        QVERIFY(CoreClient::scopeProblem({true, true, u"("_s, true}).contains(u"character"_s));
+        QVERIFY(CoreClient::scopeProblem(rules.first()).isEmpty());
+        QCOMPARE(CoreClient::encode(Codec::Base64, "a\xff"), QByteArray("Yf8="));
+        QString error;
+        QCOMPARE(CoreClient::decode(Codec::Base64, "Yf8=", &error), QByteArray("a\xff"));
+        QVERIFY(error.isEmpty());
+        CoreClient::decode(Codec::Hex, "zz", &error);
+        QVERIFY(error.contains(u"hex"_s));
+    }
+
     void itCanGoWhileSomethingIsRunning()
     {
         const quint16 proxy = startListening();

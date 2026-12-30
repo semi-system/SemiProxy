@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread::JoinHandle;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use semi_http::{Framing, decode_body, parse_head, request_framing};
@@ -22,6 +22,8 @@ pub const DEFAULT_BODY_LIMIT: u64 = 100 << 20;
 /// How much may wait to be written, in KiB. The proxy slows down then, and does not fill the memory.
 const MAX_WAITING: u32 = 64 * 1024;
 const MAX_BATCH: usize = 1000;
+/// How long nothing may fail before a problem counts as solved.
+const SETTLED: Duration = Duration::from_millis(500);
 /// How far into a page its title is looked for.
 const TITLE_WITHIN: usize = 64 * 1024;
 
@@ -283,7 +285,7 @@ impl Store {
             observer: Mutex::default(),
         });
         let (jobs, queue) = mpsc::channel();
-        let mut writer = Writer { shared: shared.clone(), connection, live: HashMap::new(), changed: BTreeSet::new() };
+        let mut writer = Writer { shared: shared.clone(), connection, live: HashMap::new(), changed: BTreeSet::new(), failed: None };
         let writer = std::thread::Builder::new().name("store".into()).spawn(move || {
             writer.run(&queue);
             writer.connection
@@ -675,6 +677,8 @@ struct Writer {
     connection: Connection,
     live: HashMap<u64, Live>,
     changed: BTreeSet<u64>,
+    /// When something could not be written the last time.
+    failed: Option<Instant>,
 }
 
 impl Writer {
@@ -702,7 +706,12 @@ impl Writer {
             }
             match result.and(committed.map_err(StoreError::from)) {
                 Err(error) => self.report(&error),
-                Ok(()) if !self.changed.is_empty() && locked(&self.shared.problem).take().is_some() => self.tell(Change::Solved),
+                // Not at once: maybe only some of the work fails, and there would be a new problem after every batch.
+                Ok(()) if !self.changed.is_empty() && self.failed.is_some_and(|failed| failed.elapsed() > SETTLED) => {
+                    self.failed = None;
+                    *locked(&self.shared.problem) = None;
+                    self.tell(Change::Solved);
+                }
                 Ok(()) => {}
             }
             let changed = std::mem::take(&mut self.changed);
@@ -730,7 +739,8 @@ impl Writer {
         }
     }
 
-    fn report(&self, error: &StoreError) {
+    fn report(&mut self, error: &StoreError) {
+        self.failed = Some(Instant::now());
         let text = error.to_string();
         let first = locked(&self.shared.problem).replace(text.clone()).is_none();
         if first {

@@ -29,6 +29,8 @@ public:
     ~HistoryPage() override;
 
     quint64 currentId() const { return m_id; } // 0 without a selection
+    void addToScope(const HistoryRow &row, bool include);
+    void sendToRepeater();
     void annotateCurrent(const QString &notes, int color);
 
     MessageLayout messageLayout() const { return m_layout; }
@@ -65,7 +67,7 @@ private:
     QStackedWidget *m_stack;
     QWidget *m_bar;
     QLineEdit *m_text;
-    QPushButton *m_regex, *m_bodies, *m_statuses, *m_mimes, *m_emptyAction;
+    QPushButton *m_inScope, *m_regex, *m_bodies, *m_statuses, *m_mimes, *m_emptyAction;
     QLabel *m_count, *m_problem, *m_emptyText;
     QTimer *m_typing, *m_reload;
     MessageLayout m_layout = SideBySide;
@@ -74,6 +76,7 @@ private:
     bool m_atEnd = false;
     bool m_newOrder = false; // the user has asked for other rows or another order
     quint64 m_requestLoad = 0, m_responseLoad = 0;
+    bool m_editedRequest = true, m_editedResponse = true; // which version is shown, if there are two
     HistoryRow m_shown;       // the row as it was when its messages were loaded
     int m_loading = 0;        // how many of them are on their way
     bool m_again = false;     // it has changed meanwhile

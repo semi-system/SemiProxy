@@ -7,6 +7,7 @@ use regex::bytes::{Regex, RegexBuilder};
 use rusqlite::{Connection, OptionalExtension};
 use semi_http::{decode_body, parse_head};
 
+use crate::scope::Scope;
 use crate::store::{Message, Side, Store, StoreError, connect_reader, edited_message, message, url};
 
 /// The classes of status codes, as bits of [`Filter::statuses`].
@@ -46,6 +47,8 @@ pub struct Filter {
     pub statuses: u8,
     /// Bits of [`mime`]. 0 is all of them.
     pub mimes: u8,
+    /// Leaves out what the scope of the project does not have.
+    pub in_scope: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -114,12 +117,13 @@ struct Matcher {
     bodies: bool,
     statuses: u8,
     mimes: u8,
+    scope: Option<Scope>,
 }
 
 const COLUMNS: &str = "id, host, port, tls, method, target, status, mime, title, notes";
 
 impl Matcher {
-    fn new(filter: &Filter) -> Result<Matcher, FilterError> {
+    fn new(filter: &Filter, scope: Option<Scope>) -> Result<Matcher, FilterError> {
         let build = |pattern: &str| RegexBuilder::new(pattern).case_insensitive(true).multi_line(true).build();
         let patterns = if filter.regex {
             if filter.text.is_empty() { vec![] } else { vec![build(&filter.text).map_err(|error| FilterError::BadRegex(explain(&error)))?] }
@@ -127,7 +131,7 @@ impl Matcher {
             let words = filter.text.split_whitespace().map(|word| build(&regex::escape(word)));
             words.collect::<Result<_, _>>().map_err(|error| FilterError::BadRegex(explain(&error)))?
         };
-        Ok(Matcher { patterns, bodies: filter.bodies, statuses: filter.statuses, mimes: filter.mimes })
+        Ok(Matcher { patterns, bodies: filter.bodies, statuses: filter.statuses, mimes: filter.mimes, scope })
     }
 
     fn accepts(&self, connection: &Connection, row: &rusqlite::Row<'_>) -> Result<bool, FilterError> {
@@ -146,10 +150,15 @@ impl Matcher {
         if self.mimes != 0 && self.mimes & group(row.get_ref(7)?.as_str().unwrap_or_default()) == 0 {
             return Ok(false);
         }
+        let text = |at: usize| -> rusqlite::Result<&str> { Ok(row.get_ref(at)?.as_str()?) };
+        if let Some(scope) = &self.scope
+            && !scope.contains(&url(row.get(3)?, text(1)?, row.get(2)?, text(5)?))
+        {
+            return Ok(false);
+        }
         if self.patterns.is_empty() {
             return Ok(true);
         }
-        let text = |at: usize| -> rusqlite::Result<&str> { Ok(row.get_ref(at)?.as_str()?) };
         let shown = format!(
             "{} {} {}\n{}\n{}",
             text(4)?,
@@ -205,9 +214,14 @@ pub(crate) fn explain(error: &regex::Error) -> String {
 }
 
 impl Store {
+    /// What the user of this project works on.
+    pub fn scope(&self) -> Scope {
+        self.setting("scope").and_then(|text| Scope::from_json(&text)).unwrap_or_default()
+    }
+
     /// The ids of the rows that the filter lets through. It reads from the file for itself, so that nobody has to wait for it.
     pub fn query(&self, filter: &Filter, sort: &Sort, cancel: &Cancel) -> Result<Vec<u64>, FilterError> {
-        let matcher = Matcher::new(filter)?;
+        let matcher = Matcher::new(filter, filter.in_scope.then(|| self.scope()))?;
         let connection = connect_reader(&self.path())?;
         let column = match sort.column {
             Column::Id => "id",
@@ -242,7 +256,7 @@ impl Store {
 
     /// Those of the given rows that the filter lets through, in the same order.
     pub fn matching(&self, ids: &[u64], filter: &Filter) -> Result<Vec<u64>, FilterError> {
-        let matcher = Matcher::new(filter)?;
+        let matcher = Matcher::new(filter, filter.in_scope.then(|| self.scope()))?;
         let connection = connect_reader(&self.path())?;
         let mut statement = connection.prepare(&format!("SELECT {COLUMNS} FROM exchange WHERE id = ?1"))?;
         let mut found = Vec::new();

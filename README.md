@@ -11,6 +11,9 @@ Only use it on systems that are yours or that you are allowed to test.
 - A proxy for HTTP/1.1 and HTTPS, from TLS 1.0 on. Every byte of a message is kept as it was sent.
 - **Open browser** starts the Edge, Chrome, Chromium or Brave that you have, with a profile of its own that goes through the proxy. Nothing has to be installed or set up.
 - A history that stays fast with a hundred thousand requests: words or regular expressions, also inside compressed bodies, by status and kind, with notes and colours.
+- **Intercept** holds requests, and responses if you like, until you have looked at them, changed them, or dropped them. The history keeps both versions.
+- **Repeater** sends a request again exactly as you have written it, however wrong it is, and remembers everything that was sent.
+- A scope, so that only what you work on is shown and held.
 - Projects in a single file, and what a crash has left can be recovered.
 
 ## Installing

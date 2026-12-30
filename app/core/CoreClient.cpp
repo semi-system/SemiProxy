@@ -72,6 +72,30 @@ static QString attempt(Call call)
     }
 }
 
+static rust::Slice<const uint8_t> slice(const QByteArray &value)
+{
+    return {reinterpret_cast<const uint8_t *>(value.constData()), size_t(value.size())};
+}
+
+static semi::TargetItem targetItem(const Target &target)
+{
+    return {text(target.host), target.port, target.tls, target.otherSni, text(target.sni)};
+}
+
+static Target targetOf(const semi::TargetItem &item)
+{
+    return {text(item.host), item.port, item.tls, item.other_sni, text(item.sni)};
+}
+
+static semi::TabItem tabItem(const RepeaterRequest &request)
+{
+    rust::Vec<uint8_t> bytes;
+    bytes.reserve(size_t(request.request.size()));
+    for (const char byte : request.request)
+        bytes.push_back(uint8_t(byte));
+    return {request.id, text(request.name), targetItem(request.target), std::move(bytes)};
+}
+
 CoreClient::CoreClient() = default;
 
 CoreClient::~CoreClient()
@@ -123,14 +147,24 @@ void CoreClient::fetch()
         case semi::EventKind::FilterFailed:
             emit filterFailed(text(item.text));
             break;
+        case semi::EventKind::HeldChanged:
+            m_held.clear();
+            for (const semi::HeldItem &held : d->core->held())
+                m_held.append({held.id, held.exchange, held.response, text(held.method), text(held.url), held.status, held.length, held.since_ms});
+            emit heldChanged();
+            break;
+        case semi::EventKind::RepeaterDone:
+            emit repeaterDone(item.number, item.entry);
+            break;
         case semi::EventKind::MessageReady:
-            emit messageReady(item.number, item.response, {bytes(item.head), bytes(item.body), bytes(item.pretty), text(item.text)});
+            emit messageReady(item.number, item.response, {bytes(item.head), bytes(item.body), bytes(item.pretty), text(item.text), item.versions});
             break;
         case semi::EventKind::ProjectOpened:
             if (m_opening.remove(item.number)) {
                 m_count = 0;
                 emit viewChanged(0);
                 emit projectChanged();
+                emit scopeChanged();
             }
             emit projectOpened(item.number, text(item.text), item.temporary);
             break;
@@ -152,7 +186,7 @@ QList<Browser> CoreClient::findBrowsers()
 
 void CoreClient::setView(const HistoryFilter &filter)
 {
-    d->core->set_view({text(filter.text), filter.regex, filter.bodies, filter.statuses, filter.mimes, semi::ColumnItem(filter.sortBy),
+    d->core->set_view({text(filter.text), filter.regex, filter.bodies, filter.statuses, filter.mimes, filter.inScope, semi::ColumnItem(filter.sortBy),
                        filter.descending});
 }
 
@@ -174,9 +208,9 @@ qint64 CoreClient::position(quint64 id) const
     return d->core->position(id);
 }
 
-quint64 CoreClient::loadMessage(quint64 id, bool response)
+quint64 CoreClient::loadMessage(quint64 id, bool response, bool edited)
 {
-    return d->core->load_message(id, response);
+    return d->core->load_message(id, response, edited);
 }
 
 void CoreClient::annotate(quint64 id, const QString &notes, int color)
@@ -189,6 +223,150 @@ QString CoreClient::copyAsCurl(quint64 id) const
     QString command;
     attempt([&] { command = text(d->core->copy_as_curl(id)); });
     return command;
+}
+
+void CoreClient::setIntercept(const InterceptRules &rules)
+{
+    m_intercept = rules;
+    d->core->configure_intercept({rules.enabled, rules.responses, rules.inScopeOnly, rules.skipStatic});
+    emit interceptChanged();
+}
+
+QByteArray CoreClient::heldContent(quint64 id) const
+{
+    return bytes(d->core->held_content(id));
+}
+
+void CoreClient::forward(quint64 id, const std::optional<QByteArray> &edited, bool holdResponse)
+{
+    d->core->forward(id, edited.has_value(), slice(edited.value_or(QByteArray())), holdResponse);
+}
+
+void CoreClient::dropHeld(quint64 id)
+{
+    d->core->drop_held(id);
+}
+
+void CoreClient::forwardAll()
+{
+    d->core->forward_all();
+}
+
+QList<ScopeRule> CoreClient::scope() const
+{
+    QList<ScopeRule> rules;
+    for (const semi::ScopeItem &rule : d->core->scope())
+        rules.append({rule.enabled, rule.include, text(rule.text), rule.regex});
+    return rules;
+}
+
+void CoreClient::setScope(const QList<ScopeRule> &rules)
+{
+    rust::Vec<semi::ScopeItem> items;
+    for (const ScopeRule &rule : rules)
+        items.push_back({rule.enabled, rule.include, text(rule.text), rule.regex});
+    d->core->set_scope(std::move(items));
+    emit scopeChanged();
+}
+
+bool CoreClient::isInScope(const QString &url) const
+{
+    return d->core->in_scope(text(url));
+}
+
+QString CoreClient::scopeProblem(const ScopeRule &rule)
+{
+    return text(semi::scope_problem({rule.enabled, rule.include, text(rule.text), rule.regex}));
+}
+
+QList<RepeaterRequest> CoreClient::repeaterTabs() const
+{
+    QList<RepeaterRequest> tabs;
+    for (const semi::TabItem &tab : d->core->repeater_tabs())
+        tabs.append({tab.id, text(tab.name), targetOf(tab.target), bytes(tab.request)});
+    return tabs;
+}
+
+quint64 CoreClient::addRepeaterTab(const RepeaterRequest &request)
+{
+    quint64 tab = 0;
+    const QString error = attempt([&] { tab = d->core->repeater_add(text(request.name), targetItem(request.target), slice(request.request)); });
+    if (error.isEmpty())
+        emit repeaterTabAdded(tab);
+    else
+        emit storeProblem(error);
+    return tab;
+}
+
+quint64 CoreClient::sendToRepeater(quint64 id, bool edited)
+{
+    quint64 tab = 0;
+    const QString error = attempt([&] { tab = d->core->repeater_from(id, edited); });
+    if (error.isEmpty())
+        emit repeaterTabAdded(tab);
+    else
+        emit storeProblem(error);
+    return tab;
+}
+
+void CoreClient::saveRepeaterTab(const RepeaterRequest &request)
+{
+    if (const QString error = attempt([&] { d->core->repeater_save(tabItem(request)); }); !error.isEmpty())
+        emit storeProblem(error);
+}
+
+void CoreClient::closeRepeaterTab(quint64 tab)
+{
+    if (const QString error = attempt([&] { d->core->repeater_close(tab); }); !error.isEmpty())
+        emit storeProblem(error);
+}
+
+void CoreClient::repeat(const RepeaterRequest &request, const SendOptions &options)
+{
+    d->core->repeater_send(tabItem(request), {options.updateLength, options.closeConnection, semi::RedirectItem(options.redirects)});
+}
+
+void CoreClient::cancelRepeat(quint64 tab)
+{
+    d->core->repeater_cancel(tab);
+}
+
+QList<quint64> CoreClient::repeaterEntries(quint64 tab) const
+{
+    QList<quint64> entries;
+    for (const uint64_t entry : d->core->repeater_entries(tab))
+        entries.append(entry);
+    return entries;
+}
+
+RepeaterEntry CoreClient::repeaterEntry(quint64 id) const
+{
+    RepeaterEntry entry;
+    attempt([&] {
+        const semi::EntryItem item = d->core->repeater_entry(id);
+        entry = {item.id, targetOf(item.target), item.status, item.length, text(item.tls_version), text(item.ip), int(item.total_ms),
+                 int(item.redirects), text(item.problem), item.sent_ms};
+    });
+    return entry;
+}
+
+quint64 CoreClient::loadRepeaterEntry(quint64 id, bool response)
+{
+    return d->core->load_entry(id, response);
+}
+
+QByteArray CoreClient::encode(Codec codec, const QByteArray &value)
+{
+    return bytes(semi::encode(semi::CodecItem(codec), slice(value)));
+}
+
+QByteArray CoreClient::decode(Codec codec, const QByteArray &value, QString *error)
+{
+    QByteArray decoded;
+    const QString reason = attempt([&] { decoded = bytes(semi::decode(semi::CodecItem(codec), slice(value))); });
+    if (error)
+        *error = reason;
+    return decoded;
 }
 
 QString CoreClient::listen(const QStringList &addresses)

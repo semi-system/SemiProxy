@@ -89,3 +89,12 @@ pub fn update_length(raw: &[u8]) -> Vec<u8> {
     }
     set_header(raw, "Content-Length", body.len().to_string().as_bytes())
 }
+
+/// The same for a message that is shown without its chunks: with a length in their place it can be sent.
+pub fn fit_length(message: &[u8]) -> Vec<u8> {
+    let (_, body) = message_parts(message);
+    if headers(message, "Transfer-Encoding").is_empty() {
+        return update_length(message);
+    }
+    set_header(&remove_header(message, "Transfer-Encoding"), "Content-Length", body.len().to_string().as_bytes())
+}

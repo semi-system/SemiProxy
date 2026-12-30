@@ -1,0 +1,410 @@
+#include "AppSettings.h"
+#include "BannerBar.h"
+#include "CoreClient.h"
+#include "HistoryPage.h"
+#include "InterceptPage.h"
+#include "MainWindow.h"
+#include "MessageEditor.h"
+#include "MessagePane.h"
+#include "RepeaterPage.h"
+#include "RepeaterTab.h"
+#include "ScopePage.h"
+#include "TargetDialog.h"
+#include "Tokens.h"
+
+#include <QLabel>
+#include <QMenuBar>
+#include <QPushButton>
+#include <QSettings>
+#include <QTabWidget>
+#include <QTableView>
+#include <QTableWidget>
+#include <QTcpServer>
+#include <QTcpSocket>
+#include <QTemporaryDir>
+#include <QtTest>
+
+using namespace Qt::StringLiterals;
+
+// Answers everything in the same way, and keeps what it was sent.
+class Origin : public QTcpServer
+{
+public:
+    Origin()
+    {
+        listen(QHostAddress::LocalHost);
+        connect(this, &QTcpServer::newConnection, this, [this] {
+            QTcpSocket *socket = nextPendingConnection();
+            connect(socket, &QTcpSocket::readyRead, this, [this, socket] {
+                received << socket->readAll();
+                socket->write(answer);
+            });
+            connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+        });
+    }
+
+    QByteArray answer = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 7\r\n\r\n{\"a\":1}";
+    QByteArrayList received;
+};
+
+class tst_tools : public QObject
+{
+    Q_OBJECT
+
+private slots:
+    void initTestCase()
+    {
+        applyTheme(*qApp, Theme::Graphite);
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, m_settings.path());
+    }
+
+    void init()
+    {
+        QSettings().clear();
+        AppSettings settings;
+        settings.listeners = {u"127.0.0.1:0"_s};
+        settings.save();
+        m_folder = std::make_unique<QTemporaryDir>();
+        m_origin = std::make_unique<Origin>();
+        QString error;
+        m_core = CoreClient::open(m_folder->path(), &error);
+        QVERIFY2(m_core, qPrintable(error));
+        m_window = std::make_unique<MainWindow>(m_core.get());
+        m_window->start();
+        m_window->show();
+        QVERIFY(QTest::qWaitForWindowActive(m_window.get()));
+        QTRY_VERIFY(!m_core->listeners().isEmpty());
+    }
+
+    void cleanup()
+    {
+        m_window.reset();
+        m_core.reset();
+        m_origin.reset();
+    }
+
+    // Intercept
+
+    void interceptIsOffAtFirst()
+    {
+        m_window->showProxyTab(MainWindow::Intercept);
+        QVERIFY(intercept()->emptyText().contains(u"Intercept is off"_s));
+        QTest::mouseClick(button(intercept(), u"emptyAction"_s), Qt::LeftButton);
+        QVERIFY(m_core->intercept().enabled);
+        QVERIFY(intercept()->emptyText().contains(u"wait here"_s));
+        QCOMPARE(button(intercept(), u"toggle"_s)->text(), u"Intercept on"_s);
+    }
+
+    void aRequestIsForwardedWithTheKeyboard()
+    {
+        turnOn();
+        const auto client = visit("/first");
+        QTRY_COMPARE(m_window->proxyTabText(MainWindow::Intercept), u"Intercept (1)"_s);
+        QTRY_VERIFY(editor(intercept())->bytes().startsWith("GET /first HTTP/1.1\r\n"));
+        QTest::keyClick(m_window.get(), Qt::Key_F, Qt::ControlModifier);
+        QTRY_COMPARE(m_origin->received.size(), 1);
+        QTRY_COMPARE(m_window->proxyTabText(MainWindow::Intercept), u"Intercept"_s);
+        QVERIFY(editor(intercept())->bytes().isEmpty());
+    }
+
+    void whatIsTypedIsSent()
+    {
+        turnOn();
+        const auto client = visit("/first");
+        QTRY_VERIFY(editor(intercept())->bytes().startsWith("GET /first"));
+        editor(intercept())->send(SCI_SETSEL, 5, 10);
+        editor(intercept())->send(SCI_REPLACESEL, 0, sptr_t("other"));
+        // Another one that comes meanwhile must not take the place of what is being edited.
+        const auto second = visit("/second");
+        QTRY_COMPARE(m_core->held().size(), 2);
+        QVERIFY(editor(intercept())->bytes().startsWith("GET /other HTTP/1.1\r\n"));
+        QTest::mouseClick(button(intercept(), u"forward"_s), Qt::LeftButton);
+        QTRY_COMPARE(m_origin->received.size(), 1);
+        QVERIFY(m_origin->received.first().startsWith("GET /other HTTP/1.1\r\n"));
+        QTRY_VERIFY(editor(intercept())->bytes().startsWith("GET /second"));
+    }
+
+    void droppingAndLettingAllGo()
+    {
+        turnOn();
+        const auto one = visit("/1"), two = visit("/2"), three = visit("/3");
+        QTRY_COMPARE(m_core->held().size(), 3);
+        QTest::mouseClick(button(intercept(), u"drop"_s), Qt::LeftButton);
+        QTRY_COMPARE(m_core->held().size(), 2);
+        // Ctrl+T works everywhere, and off means that nothing waits.
+        m_window->showTab(MainWindow::Decoder);
+        QTest::keyClick(m_window.get(), Qt::Key_T, Qt::ControlModifier);
+        QVERIFY(!m_core->intercept().enabled);
+        QTRY_COMPARE(m_origin->received.size(), 2);
+        QTRY_VERIFY(m_core->held().isEmpty());
+    }
+
+    void theRulesAreRemembered()
+    {
+        InterceptRules rules = m_core->intercept();
+        rules.responses = true;
+        rules.skipStatic = false;
+        intercept()->setRules(rules);
+        m_window.reset();
+        m_window = std::make_unique<MainWindow>(m_core.get());
+        QVERIFY(m_core->intercept().responses && !m_core->intercept().skipStatic);
+        QVERIFY(!m_core->intercept().enabled);
+    }
+
+    void theHistoryShowsBothVersions()
+    {
+        turnOn();
+        const auto client = visit("/first");
+        QTRY_COMPARE(m_core->held().size(), 1);
+        m_core->forward(m_core->held().first().id, QByteArray("GET /changed HTTP/1.1\r\n\r\n"));
+        QTRY_COMPARE(m_core->page(0, 1).value(0).state, HistoryRow::Done);
+        m_window->showProxyTab(MainWindow::HttpHistory);
+        history()->findChild<QTableView *>()->selectRow(0);
+        auto *pane = history()->findChild<MessagePane *>(u"requestPane"_s);
+        QTRY_VERIFY(pane->editor()->bytes().startsWith("GET /changed"));
+        QVERIFY(pane->hasVersions());
+        QTest::mouseClick(button(pane, u"original"_s), Qt::LeftButton);
+        QTRY_VERIFY(pane->editor()->bytes().startsWith("GET /first"));
+        QVERIFY(!history()->findChild<MessagePane *>(u"responsePane"_s)->hasVersions());
+    }
+
+    // Repeater
+
+    void aRowGoesToTheRepeaterAndBack()
+    {
+        const auto client = visit("/page");
+        QTRY_COMPARE(m_core->page(0, 1).value(0).state, HistoryRow::Done);
+        history()->findChild<QTableView *>()->selectRow(0);
+        QTest::keyClick(m_window.get(), Qt::Key_R, Qt::ControlModifier);
+        QCOMPARE(repeater()->tabs().size(), 1);
+        QCOMPARE(m_window->currentTab(), MainWindow::Proxy); // As in Burp, one stays where one is.
+        QVERIFY(m_window->tabTexts().value(MainWindow::Repeater).contains(u'•'));
+        m_window->showTab(MainWindow::Repeater);
+        QCOMPARE(m_window->tabTexts().value(MainWindow::Repeater), u"Repeater"_s);
+
+        RepeaterTab *tab = repeater()->tabs().first();
+        QVERIFY(tab->requestPane()->editor()->bytes().startsWith("GET /page HTTP/1.1\r\n"));
+        QCOMPARE(tab->target().port, m_origin->serverPort());
+        QTest::keyClick(m_window.get(), Qt::Key_Space, Qt::ControlModifier);
+        QTRY_COMPARE(m_origin->received.size(), 2);
+        QTRY_VERIFY(tab->responsePane()->editor()->bytes().endsWith("{\n  \"a\": 1\n}"));
+        QTRY_VERIFY(tab->statusText().contains(u"7 bytes"_s) && tab->statusText().contains(u"ms"_s));
+    }
+
+    void goingBackAndForthInTheHistoryOfATab()
+    {
+        RepeaterTab *tab = newTab("GET /one HTTP/1.1\r\n\r\n");
+        QVERIFY(!button(tab, u"back"_s)->isEnabled());
+        sendAndWait(tab, 1);
+        tab->requestPane()->editor()->setBytes("GET /two HTTP/1.1\r\n\r\n");
+        sendAndWait(tab, 2);
+        QVERIFY(!button(tab, u"forth"_s)->isEnabled());
+        QTest::mouseClick(button(tab, u"back"_s), Qt::LeftButton);
+        QTRY_VERIFY(tab->requestPane()->editor()->bytes().startsWith("GET /one"));
+        QVERIFY(button(tab, u"forth"_s)->isEnabled() && !button(tab, u"back"_s)->isEnabled());
+        QTest::mouseClick(button(tab, u"forth"_s), Qt::LeftButton);
+        QTRY_VERIFY(tab->requestPane()->editor()->bytes().startsWith("GET /two"));
+    }
+
+    void aRequestCanBeCancelled()
+    {
+        m_origin->answer.clear();
+        RepeaterTab *tab = newTab("GET / HTTP/1.1\r\n\r\n");
+        QTest::mouseClick(button(tab, u"send"_s), Qt::LeftButton);
+        QTRY_COMPARE(m_origin->received.size(), 1);
+        QVERIFY(button(tab, u"cancel"_s)->isEnabled() && !button(tab, u"send"_s)->isEnabled());
+        QTest::mouseClick(button(tab, u"cancel"_s), Qt::LeftButton);
+        QVERIFY(!button(tab, u"cancel"_s)->isEnabled() && button(tab, u"send"_s)->isEnabled());
+        QVERIFY(tab->statusText().contains(u"Cancelled"_s));
+    }
+
+    void whatWentWrongIsShown()
+    {
+        RepeaterTab *tab = newTab("GET / HTTP/1.1\r\n\r\n");
+        tab->setTarget({u"does-not-exist.invalid"_s, 80, false, false, {}});
+        QTest::mouseClick(button(tab, u"send"_s), Qt::LeftButton);
+        QTRY_VERIFY(tab->responsePane()->noteText().contains(u"does-not-exist.invalid"_s));
+    }
+
+    void tabsAreNamedClosedAndRemembered()
+    {
+        newTab("GET /one HTTP/1.1\r\n\r\n");
+        RepeaterTab *two = newTab("GET /two HTTP/1.1\r\n\r\n");
+        QCOMPARE(repeater()->names(), QStringList({u"1"_s, u"2"_s}));
+        repeater()->rename(1, u"login"_s);
+        two->requestPane()->editor()->send(SCI_SELECTALL);
+        two->requestPane()->editor()->replaceSelection("GET /draft HTTP/1.1\r\n\r\n");
+        repeater()->close(0);
+        const QString path = m_folder->filePath(u"one.semi"_s);
+        repeater()->saveAll();
+        m_core->saveAs(path);
+        QTRY_VERIFY(!m_core->isTemporary());
+        m_core->newProject();
+        QTRY_VERIFY(repeater()->tabs().isEmpty());
+        m_core->openProject(path);
+        QTRY_COMPARE(repeater()->names(), QStringList{u"login"_s});
+        QCOMPARE(repeater()->tabs().first()->requestPane()->editor()->bytes(), QByteArray("GET /draft HTTP/1.1\r\n\r\n"));
+    }
+
+    void theSwitchesOfTheMenuCount()
+    {
+        RepeaterTab *tab = newTab("POST / HTTP/1.1\r\nContent-Length: 1\r\n\r\nabc");
+        sendAndWait(tab, 1);
+        QVERIFY(m_origin->received.last().contains("Content-Length: 3\r\n"));
+        for (QAction *action : m_window->menuBar()->actions()[2]->menu()->actions()) {
+            if (action->text().contains(u"Content-Length"_s))
+                action->trigger();
+        }
+        sendAndWait(tab, 2);
+        QVERIFY(m_origin->received.last().contains("Content-Length: 1\r\n"));
+    }
+
+    void whatIsChosenCanBeEncoded()
+    {
+        RepeaterTab *tab = newTab("GET /?q=a b&c HTTP/1.1\r\n\r\n");
+        MessageEditor *editor = tab->requestPane()->editor();
+        editor->setFocus();
+        editor->send(SCI_SETSEL, 8, 13);
+        QTest::keyClick(editor, Qt::Key_U, Qt::ControlModifier);
+        QCOMPARE(editor->bytes(), QByteArray("GET /?q=a%20b%26c HTTP/1.1\r\n\r\n"));
+        QTest::keyClick(editor, Qt::Key_U, Qt::ControlModifier | Qt::ShiftModifier);
+        QCOMPARE(editor->bytes(), QByteArray("GET /?q=a b&c HTTP/1.1\r\n\r\n"));
+        QTest::keyClick(editor, Qt::Key_B, Qt::ControlModifier);
+        QCOMPARE(editor->bytes(), QByteArray("GET /?q=YSBiJmM= HTTP/1.1\r\n\r\n"));
+        editor->undo();
+        QCOMPARE(editor->bytes(), QByteArray("GET /?q=a b&c HTTP/1.1\r\n\r\n"));
+    }
+
+    void theTargetCanBeWrittenAsAnAddress_data()
+    {
+        QTest::addColumn<QString>("text");
+        QTest::addColumn<QString>("url");
+        QTest::newRow("address") << u"https://a.test:8443/path"_s << u"https://a.test:8443"_s;
+        QTest::newRow("plain") << u"http://a.test"_s << u"http://a.test"_s;
+        QTest::newRow("six") << u"http://[::1]:81/"_s << u"http://[::1]:81"_s;
+    }
+
+    void theTargetCanBeWrittenAsAnAddress()
+    {
+        QFETCH(QString, text);
+        QFETCH(QString, url);
+        TargetDialog dialog({});
+        dialog.setHostText(text);
+        QCOMPARE(dialog.target().url(), url);
+        dialog.setHostText({});
+        QVERIFY(!dialog.isComplete());
+    }
+
+    // Scope
+
+    void aHostIsAddedToTheScope()
+    {
+        m_core->addSamples(20);
+        QTRY_COMPARE(m_core->count(), 20);
+        history()->addToScope(m_core->page(3, 1).first(), true);
+        QCOMPARE(m_core->scope(), QList<ScopeRule>({{true, true, u"https://auth.example.test/"_s, false}}));
+        button(history(), u"inScope"_s)->click();
+        QTRY_COMPARE(m_core->count(), 2);
+        history()->addToScope(m_core->page(0, 1).first(), false);
+        QTRY_COMPARE(m_core->count(), 0);
+        QVERIFY(scope()->rules().size() == 2);
+    }
+
+    void rulesAreEdited()
+    {
+        m_window->showTab(MainWindow::Target);
+        scope()->add({true, true, u"*.example.test"_s, false});
+        QCOMPARE(m_core->scope().size(), 1);
+        scope()->add({true, false, u"("_s, true});
+        QVERIFY(scope()->problemText().contains(u"character 1"_s));
+        scope()->remove(1);
+        QVERIFY(scope()->problemText().isEmpty());
+        QCOMPARE(m_core->scope(), QList<ScopeRule>({{true, true, u"*.example.test"_s, false}}));
+    }
+
+    // For people to look at: PICTURES=<folder> tst_tools pictures
+    void pictures()
+    {
+        const QString folder = qEnvironmentVariable("PICTURES");
+        if (folder.isEmpty())
+            QSKIP("no folder for them");
+        for (const auto &[theme, name] : {std::pair(Theme::Graphite, u"graphite"_s), std::pair(Theme::Paper, u"paper"_s)}) {
+            applyTheme(*qApp, theme);
+            const auto shoot = [&](const QString &what) {
+                QTest::qWait(150);
+                m_window->grab().save(folder + u'/' + what + u'-' + name + u".png"_s);
+            };
+            m_window->showProxyTab(MainWindow::Intercept);
+            m_window->showTab(MainWindow::Proxy);
+            shoot(u"intercept-off"_s);
+            InterceptRules rules;
+            rules.enabled = true;
+            m_core->setIntercept(rules);
+            const auto one = visit("/api/v1/cart?item=118"), two = visit("/login");
+            QTRY_COMPARE(m_core->held().size(), 2);
+            shoot(u"intercept"_s);
+            m_core->setIntercept({});
+            m_window->showTab(MainWindow::Repeater);
+            RepeaterTab *tab = newTab("POST /api/v1/checkout HTTP/1.1\r\nHost: shop.example.test\r\nContent-Type: application/json\r\n\r\n{\"total\": 1}");
+            sendAndWait(tab, 1);
+            shoot(u"repeater"_s);
+            m_window->showTab(MainWindow::Target);
+            scope()->add({true, true, u"https://shop.example.test/"_s, false});
+            scope()->add({true, false, u"https://shop.example.test/logout"_s, false});
+            shoot(u"scope"_s);
+            m_core->setScope({});
+        }
+        applyTheme(*qApp, Theme::Graphite);
+    }
+
+private:
+    InterceptPage *intercept() const { return m_window->findChild<InterceptPage *>(); }
+    HistoryPage *history() const { return m_window->findChild<HistoryPage *>(); }
+    RepeaterPage *repeater() const { return m_window->findChild<RepeaterPage *>(); }
+    ScopePage *scope() const { return m_window->findChild<ScopePage *>(); }
+    static QPushButton *button(const QWidget *where, const QString &name) { return where->findChild<QPushButton *>(name); }
+    static MessageEditor *editor(const QWidget *where) { return where->findChild<MessagePane *>()->editor(); }
+
+    void turnOn()
+    {
+        m_window->showProxyTab(MainWindow::Intercept);
+        InterceptRules rules = m_core->intercept();
+        rules.enabled = true;
+        m_core->setIntercept(rules);
+    }
+
+    std::unique_ptr<QTcpSocket> visit(const QByteArray &path)
+    {
+        auto client = std::make_unique<QTcpSocket>();
+        client->connectToHost(QHostAddress(QHostAddress::LocalHost), m_core->listeners().first().port);
+        const QByteArray host = "127.0.0.1:" + QByteArray::number(m_origin->serverPort());
+        client->write("GET http://" + host + path + " HTTP/1.1\r\nHost: " + host + "\r\n\r\n");
+        return client;
+    }
+
+    RepeaterTab *newTab(const QByteArray &request)
+    {
+        m_window->showTab(MainWindow::Repeater);
+        RepeaterRequest tab;
+        tab.target = {u"127.0.0.1"_s, m_origin->serverPort(), false, false, {}};
+        tab.request = request;
+        m_core->addRepeaterTab(tab);
+        return repeater()->tabs().last();
+    }
+
+    void sendAndWait(RepeaterTab *tab, int count)
+    {
+        QTest::mouseClick(button(tab, u"send"_s), Qt::LeftButton);
+        QTRY_COMPARE(tab->entryCount(), count);
+    }
+
+    QTemporaryDir m_settings;
+    std::unique_ptr<QTemporaryDir> m_folder;
+    std::unique_ptr<Origin> m_origin;
+    std::unique_ptr<CoreClient> m_core;
+    std::unique_ptr<MainWindow> m_window;
+};
+
+QTEST_MAIN(tst_tools)
+#include "tst_tools.moc"

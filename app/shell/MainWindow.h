@@ -9,6 +9,8 @@
 class BannerBar;
 class CoreClient;
 class HistoryPage;
+class InterceptPage;
+class RepeaterPage;
 class QFileDialog;
 class QLabel;
 class QMenu;
@@ -35,6 +37,8 @@ public:
 
     void setProxyPage(ProxyTab tab, QWidget *page);
     void showTab(Tab tab);
+    void showProxyTab(ProxyTab tab); // and the tab of the proxy
+    QString proxyTabText(ProxyTab tab) const;
     Tab currentTab() const;
     QStringList tabTexts() const;
     BannerBar *banners() const { return m_banners; }
@@ -47,6 +51,8 @@ protected:
 private:
     void makeMenus();
     void makeProjectMenu();
+    void makeRepeaterMenu();
+    void setTabPage(Tab tab, QWidget *page);
     void connectCore();
     void openSettings();
     void showProject();
@@ -63,6 +69,8 @@ private:
 
     CoreClient *m_core;
     HistoryPage *m_history = nullptr;
+    InterceptPage *m_intercept = nullptr;
+    RepeaterPage *m_repeater = nullptr;
     AppSettings m_settings;
     FilePicker m_pickFile;
     QTabWidget *m_tabs;

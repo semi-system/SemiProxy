@@ -7,10 +7,15 @@ use std::sync::Arc;
 
 use cxx::UniquePtr;
 use semi_core::browser::find_browsers as all_browsers;
+use semi_core::codec::Codec;
 use semi_core::engine::{Engine, Event, MessageView};
 use semi_core::filter::{Column, Filter, Sort};
+use semi_core::proxy::intercept::{Held, InterceptConfig, Verdict};
+use semi_core::repeater::Tab;
 use semi_core::sample;
-use semi_core::store::{Row, Side, State};
+use semi_core::scope::{Scope, ScopeRule};
+use semi_core::sender::{Redirects, SendOptions, Target};
+use semi_core::store::{Row, Side, State, Version};
 
 #[cxx::bridge(namespace = "semi")]
 mod ffi {
@@ -72,6 +77,7 @@ mod ffi {
         /// Bits, as in `semi_core::filter`. 0 is all of them.
         statuses: u8,
         mimes: u8,
+        in_scope: bool,
         column: ColumnItem,
         descending: bool,
     }
@@ -83,6 +89,8 @@ mod ffi {
         StoreProblem,
         StoreSolved,
         FilterFailed,
+        HeldChanged,
+        RepeaterDone,
         MessageReady,
         ProjectOpened,
         Failed,
@@ -90,11 +98,15 @@ mod ffi {
 
     struct EventItem {
         kind: EventKind,
-        /// How many rows, which row, or which request.
+        /// How many rows, which row, which request, or which tab.
         number: u64,
+        /// The new entry of a tab.
+        entry: u64,
         /// What went wrong, or the file of the project.
         text: String,
         response: bool,
+        /// Whether there is an original and an edited version of the message.
+        versions: bool,
         temporary: bool,
         head: Vec<u8>,
         body: Vec<u8>,
@@ -113,6 +125,85 @@ mod ffi {
     struct BrowserItem {
         name: String,
         path: String,
+    }
+
+    /// Which messages wait in Intercept.
+    struct InterceptItem {
+        enabled: bool,
+        responses: bool,
+        in_scope_only: bool,
+        skip_static: bool,
+    }
+
+    struct HeldItem {
+        id: u64,
+        exchange: u64,
+        response: bool,
+        method: String,
+        url: String,
+        /// 0 for a request.
+        status: u16,
+        length: u64,
+        since_ms: i64,
+    }
+
+    struct ScopeItem {
+        enabled: bool,
+        include: bool,
+        text: String,
+        regex: bool,
+    }
+
+    struct TargetItem {
+        host: String,
+        port: u16,
+        tls: bool,
+        /// Whether the TLS handshake names something else than the host. Then `sni` may be empty for nothing at all.
+        other_sni: bool,
+        sni: String,
+    }
+
+    struct TabItem {
+        id: u64,
+        name: String,
+        target: TargetItem,
+        request: Vec<u8>,
+    }
+
+    struct EntryItem {
+        id: u64,
+        target: TargetItem,
+        /// 0 without an answer.
+        status: u16,
+        length: u64,
+        tls_version: String,
+        ip: String,
+        total_ms: u32,
+        redirects: u32,
+        problem: String,
+        sent_ms: i64,
+    }
+
+    enum RedirectItem {
+        Never,
+        SameHost,
+        InScope,
+        Always,
+    }
+
+    struct SendItem {
+        update_length: bool,
+        close_connection: bool,
+        redirects: RedirectItem,
+    }
+
+    enum CodecItem {
+        Url,
+        UrlAll,
+        Html,
+        Base64,
+        Hex,
+        Gzip,
     }
 
     unsafe extern "C++" {
@@ -135,7 +226,8 @@ mod ffi {
         fn total(self: &Core) -> u64;
         /// -1 if the row is not in the view.
         fn position(self: &Core, id: u64) -> i64;
-        fn load_message(self: &Core, id: u64, response: bool) -> u64;
+        /// `edited` is the message as it was passed on, if it was changed.
+        fn load_message(self: &Core, id: u64, response: bool, edited: bool) -> u64;
         fn annotate(self: &Core, id: u64, notes: &str, color: u8);
         fn copy_as_curl(self: &Core, id: u64) -> Result<String>;
         fn listen(self: &Core, addresses: Vec<String>) -> Result<()>;
@@ -152,12 +244,44 @@ mod ffi {
         fn export_certificate(self: &Core, path: &str) -> Result<()>;
         /// The first browser that is found if the path is empty.
         fn open_browser(self: &Core, path: &str) -> Result<()>;
+        fn configure_intercept(self: &Core, config: InterceptItem);
+        fn held(self: &Core) -> Vec<HeldItem>;
+        fn held_content(self: &Core, id: u64) -> Vec<u8>;
+        /// `edited` only counts if it is `changed`.
+        fn forward(self: &Core, id: u64, changed: bool, edited: &[u8], hold_response: bool);
+        fn drop_held(self: &Core, id: u64);
+        fn forward_all(self: &Core);
+
+        fn scope(self: &Core) -> Vec<ScopeItem>;
+        fn set_scope(self: &Core, rules: Vec<ScopeItem>);
+        /// What is wrong with a rule, or nothing.
+        fn scope_problem(rule: ScopeItem) -> String;
+        fn in_scope(self: &Core, url: &str) -> bool;
+
+        fn repeater_tabs(self: &Core) -> Vec<TabItem>;
+        /// Without a name it gets the next number.
+        fn repeater_add(self: &Core, name: &str, target: TargetItem, request: &[u8]) -> Result<u64>;
+        fn repeater_from(self: &Core, id: u64, edited: bool) -> Result<u64>;
+        fn repeater_save(self: &Core, tab: &TabItem) -> Result<()>;
+        fn repeater_close(self: &Core, tab: u64) -> Result<()>;
+        fn repeater_send(self: &Core, tab: &TabItem, options: SendItem);
+        fn repeater_cancel(self: &Core, tab: u64);
+        fn repeater_entries(self: &Core, tab: u64) -> Vec<u64>;
+        fn repeater_entry(self: &Core, id: u64) -> Result<EntryItem>;
+        fn load_entry(self: &Core, id: u64, response: bool) -> u64;
+
+        fn encode(codec: CodecItem, bytes: &[u8]) -> Vec<u8>;
+        fn decode(codec: CodecItem, bytes: &[u8]) -> Result<Vec<u8>>;
+
         /// Made-up rows, to look at and to test with.
         fn add_samples(self: &Core, rows: u32);
     }
 }
 
-use ffi::{BrowserItem, ColumnItem, EventItem, EventKind, FilterItem, ListenItem, RowItem, StateItem};
+use ffi::{
+    BrowserItem, CodecItem, ColumnItem, EntryItem, EventItem, EventKind, FilterItem, HeldItem, InterceptItem, ListenItem, RedirectItem,
+    RowItem, ScopeItem, SendItem, StateItem, TabItem, TargetItem,
+};
 
 struct Waker(UniquePtr<ffi::UiWaker>);
 
@@ -222,8 +346,8 @@ impl Core {
             _ => Column::Id,
         };
         let sort = Sort { column, descending: filter.descending };
-        let FilterItem { text, regex, bodies, statuses, mimes, .. } = filter;
-        let _ = guard(|| self.0.set_view(Filter { text, regex, bodies, statuses, mimes }, sort));
+        let FilterItem { text, regex, bodies, statuses, mimes, in_scope, .. } = filter;
+        let _ = guard(|| self.0.set_view(Filter { text, regex, bodies, statuses, mimes, in_scope }, sort));
     }
 
     fn page(&self, from: u64, count: u32) -> Vec<RowItem> {
@@ -238,8 +362,8 @@ impl Core {
         guard(|| self.0.position(id)).ok().flatten().and_then(|at| i64::try_from(at).ok()).unwrap_or(-1)
     }
 
-    fn load_message(&self, id: u64, response: bool) -> u64 {
-        guard(|| self.0.load_message(id, if response { Side::Response } else { Side::Request })).unwrap_or(0)
+    fn load_message(&self, id: u64, response: bool, edited: bool) -> u64 {
+        guard(|| self.0.load_version(id, side(response), version(edited))).unwrap_or(0)
     }
 
     fn annotate(&self, id: u64, notes: &str, color: u8) {
@@ -306,9 +430,167 @@ impl Core {
         guarded(|| self.0.open_browser(Some(path).filter(|path| !path.is_empty()).map(Path::new)))
     }
 
+    fn configure_intercept(&self, config: InterceptItem) {
+        let InterceptItem { enabled, responses, in_scope_only, skip_static } = config;
+        let _ = guard(|| self.0.interceptor().configure(InterceptConfig { enabled, responses, in_scope_only, skip_static }));
+    }
+
+    fn held(&self) -> Vec<HeldItem> {
+        let item = |held: Held| HeldItem {
+            id: held.id,
+            exchange: held.exchange,
+            response: held.side == Side::Response,
+            method: held.method,
+            url: held.url,
+            status: held.status.unwrap_or(0),
+            length: held.length,
+            since_ms: held.since_ms,
+        };
+        guard(|| self.0.interceptor().held().into_iter().map(item).collect()).unwrap_or_default()
+    }
+
+    fn held_content(&self, id: u64) -> Vec<u8> {
+        guard(|| self.0.interceptor().content(id)).ok().flatten().unwrap_or_default()
+    }
+
+    fn forward(&self, id: u64, changed: bool, edited: &[u8], hold_response: bool) {
+        let verdict = Verdict::Forward { edited: changed.then(|| edited.to_vec()), hold_response };
+        let _ = guard(|| self.0.interceptor().answer(id, verdict));
+    }
+
+    fn drop_held(&self, id: u64) {
+        let _ = guard(|| self.0.interceptor().answer(id, Verdict::Drop));
+    }
+
+    fn forward_all(&self) {
+        let _ = guard(|| self.0.interceptor().forward_all());
+    }
+
+    fn scope(&self) -> Vec<ScopeItem> {
+        let item = |rule: ScopeRule| ScopeItem { enabled: rule.enabled, include: rule.include, text: rule.text, regex: rule.regex };
+        guard(|| self.0.scope().rules.into_iter().map(item).collect()).unwrap_or_default()
+    }
+
+    fn set_scope(&self, rules: Vec<ScopeItem>) {
+        let _ = guard(|| self.0.set_scope(Scope { rules: rules.into_iter().map(scope_rule).collect() }));
+    }
+
+    fn in_scope(&self, url: &str) -> bool {
+        guard(|| self.0.scope().contains(url)).unwrap_or(false)
+    }
+
+    fn repeater_tabs(&self) -> Vec<TabItem> {
+        let item = |tab: Tab| TabItem { id: tab.id, name: tab.name, target: target_item(tab.target), request: tab.request };
+        guard(|| self.0.repeater_tabs().into_iter().map(item).collect()).unwrap_or_default()
+    }
+
+    fn repeater_add(&self, name: &str, target: TargetItem, request: &[u8]) -> Result<u64, String> {
+        guarded(|| self.0.repeater_add(Some(name).filter(|name| !name.is_empty()), &target_of(&target), request))
+    }
+
+    fn repeater_from(&self, id: u64, edited: bool) -> Result<u64, String> {
+        guarded(|| self.0.repeater_from(id, version(edited)))
+    }
+
+    fn repeater_save(&self, tab: &TabItem) -> Result<(), String> {
+        guarded(|| self.0.repeater_save(tab.id, &tab.name, &target_of(&tab.target), &tab.request))
+    }
+
+    fn repeater_close(&self, tab: u64) -> Result<(), String> {
+        guarded(|| self.0.repeater_close(tab))
+    }
+
+    fn repeater_send(&self, tab: &TabItem, options: SendItem) {
+        let redirects = match options.redirects {
+            RedirectItem::SameHost => Redirects::SameHost,
+            RedirectItem::InScope => Redirects::InScope,
+            RedirectItem::Always => Redirects::Always,
+            _ => Redirects::Never,
+        };
+        let options = SendOptions {
+            update_length: options.update_length,
+            close_connection: options.close_connection,
+            redirects,
+            ..SendOptions::default()
+        };
+        let _ = guard(|| self.0.repeater_send(tab.id, &target_of(&tab.target), &tab.request, &options));
+    }
+
+    fn repeater_cancel(&self, tab: u64) {
+        let _ = guard(|| self.0.repeater_cancel(tab));
+    }
+
+    fn repeater_entries(&self, tab: u64) -> Vec<u64> {
+        guard(|| self.0.repeater_entries(tab)).unwrap_or_default()
+    }
+
+    fn repeater_entry(&self, id: u64) -> Result<EntryItem, String> {
+        let entry = guard(|| self.0.repeater_entry(id))?.ok_or("The entry is gone")?;
+        Ok(EntryItem {
+            id: entry.id,
+            target: target_item(entry.target),
+            status: entry.status.unwrap_or(0),
+            length: entry.length,
+            tls_version: entry.tls_version,
+            ip: entry.ip,
+            total_ms: entry.total_ms,
+            redirects: entry.redirects,
+            problem: entry.problem.unwrap_or_default(),
+            sent_ms: entry.sent_ms,
+        })
+    }
+
+    fn load_entry(&self, id: u64, response: bool) -> u64 {
+        guard(|| self.0.load_entry(id, side(response))).unwrap_or(0)
+    }
+
     fn add_samples(&self, rows: u32) {
         let _ = guard(|| self.0.block_on(sample::fill(&self.0.store(), rows as usize)));
     }
+}
+
+fn side(response: bool) -> Side {
+    if response { Side::Response } else { Side::Request }
+}
+
+fn version(edited: bool) -> Version {
+    if edited { Version::Edited } else { Version::Original }
+}
+
+fn scope_rule(rule: ScopeItem) -> ScopeRule {
+    ScopeRule { enabled: rule.enabled, include: rule.include, text: rule.text, regex: rule.regex }
+}
+
+fn scope_problem(rule: ScopeItem) -> String {
+    guard(|| Scope { rules: vec![scope_rule(rule)] }.problems().pop().map(|(_, problem)| problem)).ok().flatten().unwrap_or_default()
+}
+
+fn target_item(target: Target) -> TargetItem {
+    let other_sni = target.sni.is_some();
+    TargetItem { host: target.host, port: target.port, tls: target.tls, other_sni, sni: target.sni.unwrap_or_default() }
+}
+
+fn target_of(item: &TargetItem) -> Target {
+    Target { host: item.host.clone(), port: item.port, tls: item.tls, sni: item.other_sni.then(|| item.sni.clone()) }
+}
+
+fn codec(item: CodecItem) -> Codec {
+    match item {
+        CodecItem::UrlAll => Codec::UrlAll,
+        CodecItem::Html => Codec::Html,
+        CodecItem::Base64 => Codec::Base64,
+        CodecItem::Hex => Codec::Hex,
+        CodecItem::Gzip => Codec::Gzip,
+        _ => Codec::Url,
+    }
+}
+
+fn encode(item: CodecItem, bytes: &[u8]) -> Vec<u8> {
+    guard(|| semi_core::codec::encode(codec(item), bytes)).unwrap_or_default()
+}
+
+fn decode(item: CodecItem, bytes: &[u8]) -> Result<Vec<u8>, String> {
+    guarded(|| semi_core::codec::decode(codec(item), bytes))
 }
 
 fn row_item(row: Row) -> RowItem {
@@ -345,8 +627,10 @@ fn event_item(event: Event) -> EventItem {
     let mut item = EventItem {
         kind: EventKind::ViewChanged,
         number: 0,
+        entry: 0,
         text: String::new(),
         response: false,
+        versions: false,
         temporary: false,
         head: Vec::new(),
         body: Vec::new(),
@@ -378,8 +662,15 @@ fn event_item(event: Event) -> EventItem {
             item.kind = EventKind::FilterFailed;
             item.text = text;
         }
+        Event::HeldChanged => item.kind = EventKind::HeldChanged,
+        Event::RepeaterDone { tab, entry } => {
+            item.kind = EventKind::RepeaterDone;
+            item.number = tab;
+            item.entry = entry;
+        }
         Event::MessageReady { request, side, view } => {
-            let MessageView { head, body, pretty, note } = view;
+            let MessageView { head, body, pretty, note, versions } = view;
+            item.versions = versions;
             item.kind = EventKind::MessageReady;
             item.number = request;
             item.response = side == Side::Response;
