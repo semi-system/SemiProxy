@@ -1,0 +1,11 @@
+target/
+build/
+out/
+*.semi
+*.semi-wal
+*.semi-shm
+.superpowers/
+.vscode/
+.idea/
+CMakeUserPresets.json
+aqtinstall.log

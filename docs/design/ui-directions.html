@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SemiProxy: mẫu giao diện</title>
+<style>
+:root{--ui:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;--mono:"Cascadia Mono","JetBrains Mono",Consolas,monospace}
+[data-theme=graphite]{--bg:#1b1d21;--panel:#22252a;--raise:#2c3037;--line:#353a42;--ink:#e4e6ea;--dim:#9ba2ad;--accent:#9aa8ff;--on-accent:#14172b;--sel:#323a5c;--s2:#7fcf9a;--s3:#7fb8ee;--s4:#e9b862;--s5:#f28b82;--key:#9aa8ff;--str:#a8d3a0;--num:#e9b862}
+[data-theme=paper]{--bg:#e9edf0;--panel:#fbfcfd;--raise:#eff3f5;--line:#d3dae0;--ink:#1a2530;--dim:#5b6875;--accent:#0b6b70;--on-accent:#fff;--sel:#d2e8e8;--s2:#1c7a42;--s3:#1f63ad;--s4:#935800;--s5:#bb2d25;--key:#0b6b70;--str:#37702f;--num:#935800}
+[data-theme=plum]{--bg:#1d1724;--panel:#261f2f;--raise:#32293d;--line:#40354d;--ink:#ede6f2;--dim:#ac9fb9;--accent:#f0a3c4;--on-accent:#32111f;--sel:#4b3049;--s2:#8bd1a5;--s3:#92b8f2;--s4:#ecbd6b;--s5:#ff8f86;--key:#f0a3c4;--str:#a9d4a6;--num:#ecbd6b}
+*{box-sizing:border-box;margin:0}
+html,body{height:100%}
+body{display:flex;flex-direction:column;background:var(--bg);color:var(--ink);font:13px/1.4 var(--ui);overflow:hidden}
+button,input{font:inherit;color:inherit}
+button{cursor:pointer;background:none;border:0}
+:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+
+/* thanh chọn mẫu, không thuộc app */
+.picker{flex:none;display:flex;flex-wrap:wrap;align-items:center;gap:8px 28px;padding:9px 16px;background:#0e0f11;color:#f1f1f1}
+.picker b{font-weight:600}
+.picker .grp{display:flex;align-items:center;gap:6px}
+.picker .grp>span{color:#a9adb5;margin-right:4px}
+.picker button{padding:4px 11px;border-radius:5px;border:1px solid #44484f}
+.picker button:hover{background:#26292e}
+.picker button[aria-pressed=true]{background:#f1f1f1;color:#111;border-color:#f1f1f1}
+.picker p{color:#a9adb5;flex:1 1 300px;min-width:0}
+
+.stage{flex:1;min-height:0;overflow:auto}
+.app{height:100%;min-width:1080px;min-height:520px;display:grid}
+.app *{min-width:0}
+.panel{background:var(--panel);display:flex;flex-direction:column;min-height:0;overflow:hidden}
+
+.btn{padding:5px 11px;border-radius:5px;background:var(--raise);border:1px solid var(--line);white-space:nowrap}
+.btn:hover{border-color:var(--dim)}
+.btn.pri{background:var(--accent);color:var(--on-accent);border-color:var(--accent);font-weight:600}
+.sw{display:inline-flex;align-items:center;gap:8px;white-space:nowrap;padding:4px 6px;border-radius:5px}
+.sw i{width:30px;height:16px;border-radius:8px;background:var(--line);position:relative;flex:none}
+.sw i::after{content:"";position:absolute;inset:2px auto 2px 2px;width:12px;border-radius:50%;background:var(--ink)}
+.sw[aria-pressed=true] i{background:var(--accent)}
+.sw[aria-pressed=true] i::after{left:16px;background:var(--on-accent)}
+.field{flex:1;padding:6px 10px;border-radius:5px;background:var(--bg);border:1px solid var(--line);font-family:var(--mono);font-size:12.5px}
+.field::placeholder{color:var(--dim)}
+.count{color:var(--dim);white-space:nowrap;font-variant-numeric:tabular-nums}
+.row{display:flex;align-items:center;gap:10px}
+.sp{flex:1}
+.s2{color:var(--s2)}.s3{color:var(--s3)}.s4{color:var(--s4)}.s5{color:var(--s5)}
+
+/* bảng */
+.scroll{flex:1;min-height:0;overflow:auto}
+table{width:100%;border-collapse:collapse;table-layout:fixed;font-size:12.5px;font-variant-numeric:tabular-nums}
+th{position:sticky;top:0;background:var(--raise);color:var(--dim);font-weight:500;text-align:left;padding:5px 9px;border-bottom:1px solid var(--line)}
+td{padding:3px 9px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+td.m,td.p{font-family:var(--mono);font-size:12px}
+td.r,th.r{text-align:right}
+tbody tr{cursor:default}
+tbody tr:hover{background:var(--raise)}
+tbody tr.on{background:var(--sel)}
+.roomy td{padding:7px 9px}
+.dimt{color:var(--dim)}
+
+/* editor */
+.edh{flex:none;display:flex;align-items:center;gap:4px;padding:6px 10px;border-bottom:1px solid var(--line);height:45px}
+.edh strong{font-weight:600;margin-right:8px}
+.tab{padding:4px 9px;border-radius:5px;color:var(--dim)}
+.tab:hover{color:var(--ink)}
+.tab[aria-pressed=true],.tab.on{background:var(--raise);color:var(--ink)}
+.code{flex:1;min-height:0;overflow:auto;font:12.5px/1.6 var(--mono);padding:8px 0;counter-reset:l}
+.code div{padding:0 14px 0 52px;position:relative;white-space:pre-wrap;overflow-wrap:anywhere;min-height:1.6em}
+.code div::before{counter-increment:l;content:counter(l);position:absolute;left:0;width:38px;text-align:right;color:var(--dim);opacity:.65}
+.k{color:var(--key)}.str{color:var(--str)}.n{color:var(--num)}.st{font-weight:700}
+
+/* 1: Bàn thợ */
+.l1{grid-template-rows:auto auto minmax(150px,42%) minmax(0,1fr);gap:1px;background:var(--line)}
+.l1 .top{background:var(--bg);display:flex;align-items:stretch;gap:2px;padding:0 12px}
+.l1 .top .name{align-self:center;font-weight:600;margin-right:18px}
+.l1 .top .nav{padding:11px 13px;color:var(--dim);border-bottom:2px solid transparent}
+.l1 .top .nav:hover{color:var(--ink)}
+.l1 .top .nav.on{color:var(--ink);border-color:var(--accent)}
+.l1 .top .btn{align-self:center}
+.l1 .bar{background:var(--panel);padding:7px 12px}
+.l1 .two{display:grid;grid-template-columns:1fr 1fr;gap:1px;min-height:0}
+
+/* 2: Hộp thư */
+.l2{grid-template-columns:216px 372px minmax(0,1fr);gap:1px;background:var(--line)}
+.l2 .side{background:var(--bg);padding:14px 10px;gap:2px;overflow:auto}
+.l2 .side .name{font-weight:600;font-size:15px;padding:0 8px 12px}
+.l2 .side button.nav{display:flex;justify-content:space-between;width:100%;text-align:left;padding:7px 9px;border-radius:6px}
+.l2 .side button.nav:hover{background:var(--raise)}
+.l2 .side button.nav.on{background:var(--sel);font-weight:600}
+.l2 .side h4{font-weight:500;color:var(--dim);padding:18px 9px 5px}
+.l2 .side .nav.host{font-size:12.5px;overflow:hidden}
+.l2 .side .btn{margin-top:auto}
+.l2 .find{padding:10px}
+.item{display:block;width:100%;text-align:left;padding:9px 13px;border-bottom:1px solid var(--line)}
+.item:hover{background:var(--raise)}
+.item.on{background:var(--sel)}
+.item .a{display:flex;gap:9px;font-family:var(--mono);font-size:12.5px}
+.item .a span:nth-child(2){flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.item .b{display:flex;justify-content:space-between;color:var(--dim);font-size:12px;margin-top:2px}
+.l2 .det{display:grid;grid-template-rows:auto minmax(0,2fr) minmax(0,3fr);gap:1px;min-height:0}
+.l2 .det .head{padding:10px 14px;background:var(--panel)}
+.l2 .det .head .u{font-family:var(--mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+/* 3: Tiêu điểm */
+.l3{grid-template-columns:76px minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);background:var(--bg)}
+.l3 .rail{grid-row:1/3;padding:12px 6px;display:flex;flex-direction:column;gap:4px}
+.l3 .rail button{display:flex;flex-direction:column;align-items:center;gap:4px;padding:8px 2px;border-radius:8px;font-size:11.5px;color:var(--dim)}
+.l3 .rail button:hover{color:var(--ink)}
+.l3 .rail button.on{background:var(--sel);color:var(--ink)}
+.l3 .rail svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.l3 .cmd{padding:12px 14px 12px 4px}
+.l3 .cmd .field{padding:9px 13px;font-size:13.5px;background:var(--panel);border-radius:8px}
+.l3 .work{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;padding:0 14px 14px 4px;min-height:0}
+.l3 .work.open{grid-template-columns:minmax(0,1fr) minmax(0,1.05fr)}
+.l3 .panel{border-radius:10px;border:1px solid var(--line)}
+.l3 .foot{padding:10px;border-top:1px solid var(--line)}
+</style>
+</head>
+<body>
+<div class="picker">
+  <b>Mẫu SemiProxy</b>
+  <div class="grp" id="gl"><span>Bố cục</span></div>
+  <div class="grp" id="gt"><span>Màu</span></div>
+  <p id="note"></p>
+</div>
+<div class="stage" id="stage"></div>
+
+<script>
+const LAYOUTS={1:['1 Bàn thợ','Quen tay với người dùng Burp: bảng ở trên, request và response cạnh nhau. Hiện được nhiều dòng nhất.'],
+2:['2 Hộp thư','Như app email: chọn host bên trái, request ở giữa, nội dung bên phải. Dễ theo dõi từng trang web.'],
+3:['3 Tiêu điểm','Thanh lọc lớn, bảng rộng, khung chi tiết đóng mở được. Thoáng nhất nhưng mỗi lần chỉ xem request hoặc response.']};
+const THEMES={graphite:'Than chì',paper:'Giấy sáng',plum:'Mận'};
+const PAIR={1:'graphite',2:'paper',3:'plum'};
+const D=[
+['GET','shop.example.test','/',200,'HTML',18422,84],
+['GET','shop.example.test','/assets/app.4f1c.js',200,'JS',241907,61],
+['GET','shop.example.test','/api/v1/session',401,'JSON',61,22],
+['POST','auth.example.test','/oauth/token',200,'JSON',1184,143],
+['GET','shop.example.test','/api/v1/session',200,'JSON',412,25],
+['GET','shop.example.test','/api/v1/products?page=1&sort=price',200,'JSON',9310,58],
+['GET','cdn.example.test','/img/mug-blue.webp',304,'IMG',0,12],
+['GET','shop.example.test','/api/v1/products/118',200,'JSON',734,31],
+['POST','shop.example.test','/api/v1/cart/items',201,'JSON',288,47],
+['PATCH','shop.example.test','/api/v1/cart/items/9',200,'JSON',291,44],
+['GET','shop.example.test','/api/v1/orders/5012',403,'JSON',74,19],
+['POST','shop.example.test','/api/v1/coupons/apply',422,'JSON',96,38],
+['POST','shop.example.test','/api/v1/checkout',500,'JSON',129,912],
+['GET','shop.example.test','/account',302,'HTML',0,17],
+['GET','auth.example.test','/login?next=%2Faccount',200,'HTML',6120,66],
+['POST','metrics.example.test','/collect',204,'',0,29],
+['GET','shop.example.test','/api/v1/users/42/addresses',200,'JSON',645,36],
+['DELETE','shop.example.test','/api/v1/cart/items/9',204,'',0,33],
+['GET','shop.example.test','/robots.txt',404,'TEXT',9,11],
+['PUT','shop.example.test','/api/v1/users/42',200,'JSON',402,52]
+].map((r,i)=>({id:i+1,m:r[0],h:r[1],p:r[2],s:r[3],t:r[4],l:r[5],ms:r[6]}));
+const TXT={200:'OK',201:'Created',204:'No Content',302:'Found',304:'Not Modified',401:'Unauthorized',403:'Forbidden',404:'Not Found',422:'Unprocessable Content',500:'Internal Server Error'};
+const TOOLS=['History','Intercept','Repeater','Intruder','Decoder','Comparer'];
+const ICON={History:'<path d="M4 12a8 8 0 1 0 3-6.2M4 4v4h4M12 8v4l3 2"/>',Intercept:'<circle cx="12" cy="12" r="8.5"/><path d="M10 9v6M14 9v6"/>',Repeater:'<path d="M5 11a7 7 0 0 1 12-4l2 2M19 5v4h-4M19 13a7 7 0 0 1-12 4l-2-2M5 19v-4h4"/>',Intruder:'<circle cx="12" cy="12" r="6"/><path d="M12 3v5M12 16v5M3 12h5M16 12h5"/>',Decoder:'<path d="M9 5c-3 0-1 6-4 7 3 1 1 7 4 7M15 5c3 0 1 6 4 7-3 1-1 7-4 7"/>',Comparer:'<path d="M4 5h6v14H4zM14 5h6v14h-6z"/>'};
+
+const q=new URLSearchParams(location.hash.slice(1));
+const S={layout:LAYOUTS[q.get('l')]?+q.get('l'):1,sel:13,icpt:false,open:true,view:'req',f:'',host:''};
+S.theme=THEMES[q.get('t')]?q.get('t'):PAIR[S.layout];
+
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const cls=s=>'s'+String(s)[0];
+const size=n=>n>=1024?(n/1024).toFixed(1)+' KB':n+' B';
+function body(r){
+  if(r.t!=='JSON')return r.t==='HTML'&&r.l?'<!doctype html>\n<html lang="en">\n  <head><title>Example Shop</title></head>\n  <body><div id="root"></div></body>\n</html>':r.t==='TEXT'?'Not found':'';
+  const o=r.s>=400?{error:{401:'no_session',403:'not_your_order',422:'coupon_expired',500:'payment_total_mismatch'}[r.s],request_id:'req_'+(7000+r.id)}
+    :r.p.includes('token')?{access_token:'example-token',token_type:'Bearer',expires_in:3600}
+    :{id:118,name:'Blue mug',price:14.5,currency:'EUR',in_stock:true};
+  return JSON.stringify(o,null,2);
+}
+function req(r){
+  const b=/POST|PUT|PATCH/.test(r.m)?JSON.stringify({item_id:118,quantity:2,total:29.0,coupon:null},null,2):'';
+  return `${r.m} ${r.p} HTTP/1.1\nHost: ${r.h}\nUser-Agent: Mozilla/5.0\nAccept: application/json\nCookie: session=example-session${b?'\nContent-Type: application/json\nContent-Length: '+b.length:''}\n\n${b}`;
+}
+function res(r){
+  const ty={JSON:'application/json',HTML:'text/html',JS:'text/javascript',IMG:'image/webp',TEXT:'text/plain'}[r.t];
+  return `HTTP/1.1 ${r.s} ${TXT[r.s]}\nServer: nginx${ty?'\nContent-Type: '+ty:''}\nContent-Length: ${r.l}${r.s===302?'\nLocation: /login?next=%2Faccount':''}\nCache-Control: no-store\n\n${body(r)}`;
+}
+function code(raw){
+  let inBody=false;
+  return '<div class="code" tabindex="0">'+raw.split('\n').map((l,i)=>{
+    if(!inBody&&l===''){inBody=true;return '<div></div>'}
+    let h=esc(l);
+    if(i===0){const m=l.match(/^HTTP\S+ (\d)/);h=`<span class="st ${m?'s'+m[1]:''}">${h}</span>`}
+    else if(!inBody)h=h.replace(/^([\w-]+):/,'<span class="k">$1</span>:');
+    else h=h.replace(/^(\s*)(&quot;.*?&quot;)(: )(.*)$/,(_,a,k,c,v)=>`${a}<span class="k">${k}</span>${c}<span class="${v.startsWith('&quot;')?'str':'n'}">${v}</span>`);
+    return `<div>${h}</div>`}).join('')+'</div>';
+}
+const rows=()=>D.filter(r=>(!S.host||r.h===S.host)&&(r.m+' '+r.h+r.p+' '+r.s).toLowerCase().includes(S.f.toLowerCase()));
+const cur=()=>D[S.sel-1];
+const sw=()=>`<button class="sw" data-a="icpt" aria-pressed="${S.icpt}"><i></i>Intercept ${S.icpt?'on':'off'}</button>`;
+const field=()=>`<input class="field" id="f" aria-label="Filter" placeholder="Filter: orders, 403, POST" value="${esc(S.f)}">`;
+const modes='<span class="tab on">Pretty</span><span class="tab">Raw</span><span class="tab">Hex</span>';
+const editor=(t,raw,extra='')=>`<section class="panel"><div class="edh"><strong>${t}</strong>${modes}<span class="sp"></span>${extra}</div>${code(raw)}</section>`;
+const send='<button class="btn">Send to Intruder</button><button class="btn pri">Send to Repeater</button>';
+function table(short){
+  return `<div class="scroll ${short!==undefined?'roomy':''}"><table><colgroup><col style="width:46px"><col style="width:76px">${short?'':'<col style="width:21%">'}<col><col style="width:66px">${short?'':'<col style="width:66px"><col style="width:86px">'}<col style="width:78px"></colgroup>
+  <thead><tr><th class="r">#</th><th>Method</th>${short?'':'<th>Host</th>'}<th>Path</th><th>Status</th>${short?'':'<th>Type</th><th class="r">Size</th>'}<th class="r">Time</th></tr></thead><tbody>`+
+  rows().map(r=>`<tr data-id="${r.id}" class="${r.id===S.sel?'on':''}"><td class="r dimt">${r.id}</td><td class="m">${r.m}</td>${short?'':`<td>${r.h}</td>`}<td class="p" title="${esc(r.h+r.p)}">${esc(r.p)}</td><td class="${cls(r.s)}">${r.s}</td>${short?'':`<td class="dimt">${r.t}</td><td class="r">${size(r.l)}</td>`}<td class="r">${r.ms} ms</td></tr>`).join('')+'</tbody></table></div>';
+}
+const V={
+1(){const r=cur();return `<div class="app l1">
+  <nav class="top"><span class="name">SemiProxy</span>${TOOLS.map((t,i)=>`<button class="nav ${i?'':'on'}">${t}</button>`).join('')}<span class="sp"></span><button class="btn">Open browser</button></nav>
+  <div class="bar row">${sw()}${field()}<button class="btn">In scope only</button><span class="count">${rows().length} of ${D.length}</span></div>
+  <section class="panel">${table()}</section>
+  <div class="two">${editor('Request',req(r),send)}${editor('Response',res(r),`<span class="count">${size(r.l)}, ${r.ms} ms</span>`)}</div></div>`},
+2(){const r=cur(),hosts=[...new Set(D.map(x=>x.h))];return `<div class="app l2">
+  <nav class="panel side"><div class="name">SemiProxy</div>${TOOLS.map((t,i)=>`<button class="nav ${i?'':'on'}">${t}</button>`).join('')}
+  <h4>Hosts</h4><button class="nav host ${S.host?'':'on'}" data-host="">All hosts<span class="count">${D.length}</span></button>${hosts.map(h=>`<button class="nav host ${S.host===h?'on':''}" data-host="${h}">${h}<span class="count">${D.filter(x=>x.h===h).length}</span></button>`).join('')}
+  <button class="btn">Open browser</button></nav>
+  <section class="panel"><div class="find row">${field()}</div><div class="scroll">${rows().map(x=>`<button class="item ${x.id===S.sel?'on':''}" data-id="${x.id}"><div class="a"><span>${x.m}</span><span>${esc(x.p)}</span><span class="${cls(x.s)}">${x.s}</span></div><div class="b"><span>${x.h}</span><span>${x.ms} ms</span></div></button>`).join('')}</div></section>
+  <div class="det"><div class="head row"><span class="u">${r.m} ${esc(r.h+r.p)}</span><span class="sp"></span>${sw()}${send}</div>${editor('Request',req(r))}${editor('Response',res(r),`<span class="count">${size(r.l)}, ${r.ms} ms</span>`)}</div></div>`},
+3(){const r=cur();return `<div class="app l3">
+  <nav class="rail">${TOOLS.map((t,i)=>`<button class="${i?'':'on'}"><svg viewBox="0 0 24 24" aria-hidden="true">${ICON[t]}</svg>${t}</button>`).join('')}</nav>
+  <div class="cmd row">${field()}<span class="count">${rows().length} of ${D.length}</span>${sw()}<button class="btn">Open browser</button></div>
+  <div class="work ${S.open?'open':''}"><section class="panel">${table(S.open)}</section>
+  ${S.open?`<section class="panel"><div class="edh"><button class="tab" data-v="req" aria-pressed="${S.view==='req'}">Request</button><button class="tab" data-v="res" aria-pressed="${S.view==='res'}">Response <span class="${cls(r.s)}">${r.s}</span></button><span class="sp"></span><button class="btn" data-a="close">Close</button></div>${code(S.view==='req'?req(r):res(r))}<div class="foot row"><span class="count">${size(r.l)}, ${r.ms} ms</span><span class="sp"></span>${send}</div></section>`:''}</div></div>`}
+};
+const $=s=>document.querySelector(s);
+function render(){
+  document.body.dataset.theme=S.theme;
+  const old=$('.scroll'),top=old?old.scrollTop:0;
+  $('#stage').innerHTML=V[S.layout]();
+  if($('.scroll'))$('.scroll').scrollTop=top;
+  $('#note').textContent=LAYOUTS[S.layout][1];
+  document.querySelectorAll('.picker button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.l?+b.dataset.l===S.layout:b.dataset.t===S.theme));
+  history.replaceState(null,'',`#l=${S.layout}&t=${S.theme}`);
+}
+for(const k in LAYOUTS)$('#gl').insertAdjacentHTML('beforeend',`<button data-l="${k}">${LAYOUTS[k][0]}</button>`);
+for(const k in THEMES)$('#gt').insertAdjacentHTML('beforeend',`<button data-t="${k}">${THEMES[k]}</button>`);
+document.addEventListener('click',e=>{
+  const b=e.target.closest('[data-l],[data-t],[data-id],[data-host],[data-a],[data-v]');if(!b||b===document.body)return;
+  const d=b.dataset;
+  if(d.l){S.layout=+d.l;S.theme=PAIR[d.l]}
+  else if(d.t)S.theme=d.t;
+  else if(d.id){S.sel=+d.id;S.open=true}
+  else if('host' in d)S.host=d.host;
+  else if(d.v)S.view=d.v;
+  else if(d.a==='icpt')S.icpt=!S.icpt;
+  else if(d.a==='close')S.open=false;
+  render();
+});
+document.addEventListener('input',e=>{if(e.target.id!=='f')return;const p=e.target.selectionStart;S.f=e.target.value;render();const f=$('#f');f.focus();f.setSelectionRange(p,p)});
+render();
+</script>
+</body>
+</html>
