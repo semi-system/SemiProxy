@@ -61,6 +61,15 @@ struct Outgoing {
     body: Body,
 }
 
+impl Outgoing {
+    fn replace_head(&mut self, raw: Vec<u8>) {
+        if let Ok(Some(head)) = parse_head(&raw) {
+            self.head = head;
+        }
+        self.raw = raw;
+    }
+}
+
 enum Body {
     /// It still has to be read from the client.
     Coming(Framing),
@@ -185,16 +194,13 @@ pub(crate) async fn serve(context: Arc<Context>, mut client: Connection, via: Vi
         let mut outgoing = Outgoing { raw: head.raw().to_vec(), head, body: Body::Coming(framing) };
         let url = place.url(outgoing.head.request().map_or(&b"/"[..], |(_, target, _)| target));
         let mut hold_response = false;
-        if context.interceptor.wants(&Question { side: Side::Request, url: &url, kind: "" }) {
-            match hold_request(&context, &mut client, &record, &url, &mut outgoing, framing).await {
-                Hold::Passed => {}
-                Hold::Forwarded { hold_response: wanted } => hold_response = wanted,
-                Hold::Left => return record.end(State::Aborted, Some(CLIENT_LEFT.into())).await,
-                Hold::Dropped => {
-                    let text = "The request was dropped";
-                    record.end(State::Aborted, Some(text.into())).await;
-                    return refuse(client, "502 Bad Gateway", text, "It was held in Intercept, and somebody dropped it there.").await;
-                }
+        match prepare_request(&context, &mut client, &record, &url, &mut outgoing, framing).await {
+            Prepared::Ready { hold_response: wanted } => hold_response |= wanted,
+            Prepared::Left => return record.end(State::Aborted, Some(CLIENT_LEFT.into())).await,
+            Prepared::Dropped => {
+                let text = "The request was dropped";
+                record.end(State::Aborted, Some(text.into())).await;
+                return refuse(client, "502 Bad Gateway", text, "It was held in Intercept, and somebody dropped it there.").await;
             }
         }
         let gate = Gate { interceptor: &context.interceptor, url: &url, forced: hold_response };
@@ -266,80 +272,110 @@ pub(crate) async fn serve(context: Arc<Context>, mut client: Connection, via: Vi
     }
 }
 
-enum Hold {
-    /// It is too large, or did not come in time.
-    Passed,
-    Forwarded {
-        hold_response: bool,
-    },
+enum Prepared {
+    Ready { hold_response: bool },
     Dropped,
     Left,
 }
 
-/// Lets a request wait. All of it is read for that, but stays in the buffer unless it is changed.
-async fn hold_request(
+/// Applies the rules to a request, and lets it wait if somebody wants to see it. Its body is only read here if that is needed, and
+/// what is not changed goes on exactly as it came.
+async fn prepare_request(
     context: &Context,
     client: &mut Connection,
     record: &Record,
     url: &str,
     outgoing: &mut Outgoing,
     framing: Framing,
-) -> Hold {
-    if outgoing.head.header("Expect").is_some() {
-        // Otherwise the client would wait for the server, and the server would never get to see the request.
-        let _ = client.stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").await;
-        let _ = client.stream.flush().await;
+) -> Prepared {
+    let rules = context.interceptor.rules_for(url);
+    let waits = context.interceptor.wants(&Question { side: Side::Request, url, kind: "" });
+    let mut raw = rules.head(Side::Request, outgoing.head.raw()).unwrap_or_else(|| outgoing.head.raw().to_vec());
+    let mut whole = None;
+    if waits || (rules.changes_bodies(Side::Request) && framing != Framing::Empty) {
+        if outgoing.head.header("Expect").is_some() {
+            // Otherwise the client would wait for the server, and the server would never get to see the request.
+            let _ = client.stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").await;
+            let _ = client.stream.flush().await;
+        }
+        whole = gather(&mut client.stream, &mut client.buffer, framing).await;
     }
-    let Some((size, body)) = gather(&mut client.stream, &mut client.buffer, framing).await else { return Hold::Passed };
-    let content = [outgoing.head.raw(), &body].concat();
-    let (method, ..) = outgoing.head.request().unwrap_or_default();
-    let held = Held {
+    let Some((size, original)) = whole else {
+        // Only its head can be different.
+        if raw != outgoing.head.raw() {
+            record.store.edited(record.id, Side::Request, raw.clone(), None).await;
+            outgoing.replace_head(raw);
+        }
+        return Prepared::Ready { hold_response: false };
+    };
+    let changed = rules.body(Side::Request, &original);
+    let mut fit = changed.is_some();
+    let mut body = changed.unwrap_or_else(|| original.clone());
+    let mut hold_response = false;
+    if waits {
+        let content = [raw.as_slice(), &body].concat();
+        let (method, ..) = outgoing.head.request().unwrap_or_default();
+        let held = held(record, Side::Request, method, url, None, body.len());
+        let mut ticket = context.interceptor.hold(held, content.clone());
+        let left = async {
+            while client.buffer.len() < size + MAX_AHEAD {
+                if read_more(&mut client.stream, &mut client.buffer).await == 0 {
+                    return;
+                }
+            }
+            std::future::pending::<()>().await;
+        };
+        let verdict = tokio::select! {
+            biased;
+            verdict = ticket.verdict() => verdict,
+            () = left => return Prepared::Left,
+        };
+        match verdict {
+            Verdict::Drop => {
+                if !original.is_empty() {
+                    record.store.body(record.id, Side::Request, original).await;
+                }
+                return Prepared::Dropped;
+            }
+            Verdict::Forward { edited, hold_response: wanted } => {
+                hold_response = wanted;
+                if let Some(edited) = edited.filter(|edited| *edited != content) {
+                    let (head, rest) = message_parts(&edited);
+                    (raw, body) = (head.to_vec(), rest.to_vec());
+                    fit = true;
+                }
+            }
+        }
+    }
+    if !fit {
+        if raw != outgoing.head.raw() {
+            record.store.edited(record.id, Side::Request, raw.clone(), None).await;
+            outgoing.replace_head(raw);
+        }
+        return Prepared::Ready { hold_response };
+    }
+    client.buffer.drain(..size);
+    if !original.is_empty() {
+        record.store.body(record.id, Side::Request, original).await;
+    }
+    let message = fit_length(&[raw, body].concat());
+    let (raw, body) = message_parts(&message);
+    record.store.edited(record.id, Side::Request, raw.to_vec(), Some(body.to_vec())).await;
+    outgoing.replace_head(raw.to_vec());
+    outgoing.body = Body::Ready(body.to_vec());
+    Prepared::Ready { hold_response }
+}
+
+fn held(record: &Record, side: Side, method: &[u8], url: &str, status: Option<u16>, length: usize) -> Held {
+    Held {
         id: 0,
         exchange: record.id,
-        side: Side::Request,
+        side,
         method: String::from_utf8_lossy(method).into_owned(),
         url: url.to_owned(),
-        status: None,
-        length: body.len() as u64,
+        status,
+        length: length as u64,
         since_ms: 0,
-    };
-    let mut ticket = context.interceptor.hold(held, content.clone());
-    let left = async {
-        while client.buffer.len() < size + MAX_AHEAD {
-            if read_more(&mut client.stream, &mut client.buffer).await == 0 {
-                return;
-            }
-        }
-        std::future::pending::<()>().await;
-    };
-    let verdict = tokio::select! {
-        biased;
-        verdict = ticket.verdict() => verdict,
-        () = left => return Hold::Left,
-    };
-    match verdict {
-        Verdict::Drop => {
-            if !body.is_empty() {
-                record.store.body(record.id, Side::Request, body).await;
-            }
-            Hold::Dropped
-        }
-        Verdict::Forward { edited: Some(edited), hold_response } if edited != content => {
-            client.buffer.drain(..size);
-            if !body.is_empty() {
-                record.store.body(record.id, Side::Request, body).await;
-            }
-            let edited = fit_length(&edited);
-            let (raw, body) = message_parts(&edited);
-            record.store.edited(record.id, Side::Request, raw.to_vec(), body.to_vec()).await;
-            if let Ok(Some(head)) = parse_head(raw) {
-                outgoing.head = head;
-            }
-            outgoing.raw = raw.to_vec();
-            outgoing.body = Body::Ready(body.to_vec());
-            Hold::Forwarded { hold_response }
-        }
-        Verdict::Forward { hold_response, .. } => Hold::Forwarded { hold_response },
     }
 }
 
@@ -369,7 +405,7 @@ async fn gather(stream: &mut (impl AsyncRead + Unpin), buffer: &mut Vec<u8>, fra
     timeout(GATHER_WITHIN, read).await.ok().flatten()
 }
 
-/// Decides whether a response has to wait.
+/// Decides what happens to a response on its way.
 struct Gate<'a> {
     interceptor: &'a Arc<Interceptor>,
     url: &'a str,
@@ -377,54 +413,70 @@ struct Gate<'a> {
     forced: bool,
 }
 
-impl Gate<'_> {
-    fn wants(&self, answer: &Head) -> bool {
-        let kind = answer.header("Content-Type").map_or("", kind_of);
-        let endless = answer.header("Content-Type").is_some_and(|kind| kind.to_ascii_lowercase().starts_with(b"text/event-stream"));
-        !endless && (self.forced || self.interceptor.wants(&Question { side: Side::Response, url: self.url, kind }))
-    }
+/// What goes to the client in place of what has come.
+enum Changed {
+    Nothing,
+    /// The body is still the same, and can be passed on while it comes.
+    Head(Vec<u8>),
+    /// All of it, in place of so much of the buffer.
+    Message(usize, Vec<u8>),
 }
 
-/// Lets a response wait. Gives back what goes to the client in its place if it was changed, with its size in the buffer.
-async fn hold_response(
-    server: &mut (impl AsyncRead + Unpin),
-    buffer: &mut Vec<u8>,
-    record: &Record,
-    gate: &Gate<'_>,
-    answer: &Head,
-    method: &[u8],
-    framing: Framing,
-) -> Result<Option<(usize, Vec<u8>)>, Trouble> {
-    let Some((size, body)) = gather(server, buffer, framing).await else { return Ok(None) };
-    let encoding = answer.header("Content-Encoding");
-    let decoded = decode_body(encoding, &body, LARGEST);
-    // What cannot be opened is shown as it is.
-    let opened = encoding.is_some() && decoded.problem.is_none();
-    let shown = if opened { &decoded.bytes } else { &body };
-    let content = [answer.raw(), shown].concat();
-    let held = Held {
-        id: 0,
-        exchange: record.id,
-        side: Side::Response,
-        method: String::from_utf8_lossy(method).into_owned(),
-        url: gate.url.to_owned(),
-        status: answer.status(),
-        length: shown.len() as u64,
-        since_ms: 0,
-    };
-    let verdict = gate.interceptor.hold(held, content.clone()).verdict().await;
-    let edited = match verdict {
-        Verdict::Forward { edited: Some(edited), .. } if edited != content => Some(edited),
-        Verdict::Forward { .. } => return Ok(None),
-        Verdict::Drop => None,
-    };
-    record.store.response_head(record.id, answer.raw().to_vec()).await;
-    record.store.body(record.id, Side::Response, body).await;
-    let Some(edited) = edited else { return Err(Trouble::Dropped) };
-    let edited = fit_length(&if opened { remove_header(&edited, "Content-Encoding") } else { edited });
-    let (head, body) = message_parts(&edited);
-    record.store.edited(record.id, Side::Response, head.to_vec(), body.to_vec()).await;
-    Ok(Some((size, edited)))
+impl Gate<'_> {
+    /// Applies the rules to a response, and lets it wait if somebody wants to see it.
+    async fn prepare(
+        &self,
+        server: &mut (impl AsyncRead + Unpin),
+        buffer: &mut Vec<u8>,
+        record: &Record,
+        answer: &Head,
+        method: &[u8],
+        framing: Framing,
+    ) -> Result<Changed, Trouble> {
+        let rules = self.interceptor.rules_for(self.url);
+        let head = rules.head(Side::Response, answer.raw());
+        let kind = answer.header("Content-Type").map_or("", kind_of);
+        let endless = answer.header("Content-Type").is_some_and(|kind| kind.to_ascii_lowercase().starts_with(b"text/event-stream"));
+        let text = matches!(kind, "" | "HTML" | "JSON" | "XML" | "text" | "script" | "CSS");
+        let waits = !endless && (self.forced || self.interceptor.wants(&Question { side: Side::Response, url: self.url, kind }));
+        let rewrites = !endless && text && framing != Framing::Empty && rules.changes_bodies(Side::Response);
+        let whole = if waits || rewrites { gather(server, buffer, framing).await } else { None };
+        let Some((size, original)) = whole else { return Ok(head.map_or(Changed::Nothing, Changed::Head)) };
+
+        let encoding = answer.header("Content-Encoding");
+        let decoded = decode_body(encoding, &original, LARGEST);
+        // What cannot be opened is shown as it is.
+        let opened = encoding.is_some() && decoded.problem.is_none();
+        let shown = if opened { decoded.bytes } else { original.clone() };
+        let rewritten = if rewrites { rules.body(Side::Response, &shown) } else { None };
+        let mut message = [head.as_deref().unwrap_or(answer.raw()), rewritten.as_ref().unwrap_or(&shown)].concat();
+        let mut fit = rewritten.is_some();
+        let mut dropped = false;
+        if waits {
+            let length = message_parts(&message).1.len();
+            let held = held(record, Side::Response, method, self.url, answer.status(), length);
+            match self.interceptor.hold(held, message.clone()).verdict().await {
+                Verdict::Forward { edited: Some(edited), .. } if edited != message => {
+                    message = edited;
+                    fit = true;
+                }
+                Verdict::Forward { .. } => {}
+                Verdict::Drop => dropped = true,
+            }
+        }
+        if !fit && !dropped {
+            return Ok(head.map_or(Changed::Nothing, Changed::Head));
+        }
+        record.store.response_head(record.id, answer.raw().to_vec()).await;
+        record.store.body(record.id, Side::Response, original).await;
+        if dropped {
+            return Err(Trouble::Dropped);
+        }
+        let message = fit_length(&if opened { remove_header(&message, "Content-Encoding") } else { message });
+        let (head, body) = message_parts(&message);
+        record.store.edited(record.id, Side::Response, head.to_vec(), Some(body.to_vec())).await;
+        Ok(Changed::Message(size, message))
+    }
 }
 
 /// Whether the server is still there and has not said anything that nobody has asked for.
@@ -570,17 +622,26 @@ async fn relay(
             Err(error) => (Framing::UntilClose, Some(describe(error))),
         };
         let open = framing != Framing::UntilClose && stays_open(&outgoing.head) && stays_open(&answer);
-        if answer.status() != Some(101)
-            && gate.wants(&answer)
-            && let Some((size, edited)) =
-                hold_response(&mut server_read, &mut server.buffer, record, gate, &answer, method, framing).await?
-        {
-            server.buffer.drain(..size);
-            pass_on(&mut client_write, &edited).await?;
-            return Ok(Answer { keep: open && fault.is_none(), upgraded: false, fault });
-        }
-        pass_on(&mut client_write, answer.raw()).await?;
+        let changed = if answer.status() == Some(101) {
+            Changed::Nothing
+        } else {
+            gate.prepare(&mut server_read, &mut server.buffer, record, &answer, method, framing).await?
+        };
+        let head = match changed {
+            Changed::Message(size, message) => {
+                server.buffer.drain(..size);
+                came.fetch_add(size as u64, Ordering::Relaxed);
+                pass_on(&mut client_write, &message).await?;
+                return Ok(Answer { keep: open && fault.is_none(), upgraded: false, fault });
+            }
+            Changed::Head(head) => Some(head),
+            Changed::Nothing => None,
+        };
+        pass_on(&mut client_write, head.as_deref().unwrap_or(answer.raw())).await?;
         record.store.response_head(record.id, answer.raw().to_vec()).await;
+        if let Some(head) = head {
+            record.store.edited(record.id, Side::Response, head, None).await;
+        }
         if answer.status() == Some(101) {
             return Ok(Answer { keep: false, upgraded: true, fault: None });
         }

@@ -6,6 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use tokio::sync::oneshot;
 
+use crate::replace::{Ready, Rules};
 use crate::scope::Scope;
 use crate::store::Side;
 
@@ -68,6 +69,8 @@ pub struct Interceptor {
 struct State {
     config: InterceptConfig,
     scope: Scope,
+    rules: Rules,
+    ready: Arc<Ready>,
     queue: BTreeMap<u64, Waiting>,
     last: u64,
 }
@@ -129,6 +132,22 @@ impl Interceptor {
 
     pub fn set_scope(&self, scope: Scope) {
         self.state().scope = scope;
+    }
+
+    /// What is changed in every message, before it may have to wait.
+    pub fn set_rules(&self, rules: Rules) {
+        let mut state = self.state();
+        state.ready = Arc::new(rules.ready());
+        state.rules = rules;
+    }
+
+    pub fn rules(&self) -> Rules {
+        self.state().rules.clone()
+    }
+
+    pub(crate) fn rules_for(&self, url: &str) -> Arc<Ready> {
+        let state = self.state();
+        if state.rules.in_scope_only && !state.scope.contains(url) { Arc::default() } else { state.ready.clone() }
     }
 
     /// Everything that waits, the oldest first.

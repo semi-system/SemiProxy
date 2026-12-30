@@ -288,7 +288,7 @@ async fn an_older_file_is_upgraded() {
     assert_eq!((store.count(), store.rows(&[4]).unwrap()[0].target.as_str()), (5, "/oauth/token"));
     assert_eq!(store.message_of(4, Side::Request, Version::Edited).unwrap(), None);
     let id = exchange(&store, "/").await;
-    store.edited(id, Side::Request, b"x".to_vec(), vec![]).await;
+    store.edited(id, Side::Request, b"x".to_vec(), Some(vec![])).await;
     drop(store);
     assert_eq!(Store::open(&path).unwrap().count(), 6);
 }
@@ -313,14 +313,19 @@ async fn both_versions_are_kept() {
     let folder = tempfile::tempdir().unwrap();
     let store = Store::create_temp(folder.path()).unwrap();
     let id = exchange(&store, "/").await;
-    store.edited(id, Side::Request, b"GET /other HTTP/1.1\r\n\r\n".to_vec(), b"new".to_vec()).await;
+    store.edited(id, Side::Request, b"GET /other HTTP/1.1\r\n\r\n".to_vec(), Some(b"new".to_vec())).await;
+    store.edited(id, Side::Response, b"HTTP/1.1 418 No\r\n\r\n".to_vec(), None).await;
     store.flush().await;
     assert!(store.rows(&[id]).unwrap()[0].edited);
     let edited = store.message_of(id, Side::Request, Version::Edited).unwrap().unwrap();
     assert_eq!((edited.head.as_slice(), edited.body.as_slice()), (&b"GET /other HTTP/1.1\r\n\r\n"[..], &b"new"[..]));
     assert_eq!(store.message(id, Side::Request).unwrap().body, b"a=1");
     assert_eq!(store.message_of(id, Side::Request, Version::Original).unwrap(), Some(store.message(id, Side::Request).unwrap()));
-    assert_eq!(store.message_of(id, Side::Response, Version::Edited).unwrap(), None);
+    // Without a body of its own it has the one that came.
+    assert_eq!(store.message_of(id, Side::Response, Version::Edited).unwrap().unwrap().body, PAGE);
+    let other = exchange(&store, "/").await;
+    store.flush().await;
+    assert_eq!(store.message_of(other, Side::Response, Version::Edited).unwrap(), None);
 }
 
 #[tokio::test]

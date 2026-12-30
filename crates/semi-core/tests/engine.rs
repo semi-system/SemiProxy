@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use semi_core::engine::{Engine, Event};
 use semi_core::filter::{Column, Filter, Sort, status};
 use semi_core::proxy::intercept::{InterceptConfig, Verdict};
+use semi_core::replace::{Part, ReplaceRule, Rules};
 use semi_core::sample;
 use semi_core::scope::{Scope, ScopeRule};
 use semi_core::sender::{Redirects, SendOptions, Target};
@@ -291,6 +292,8 @@ fn projects_come_and_go() {
     assert!(temporary);
     setup.wait_for_count(0);
     // It listens where it did before.
+    let again = setup.wait(|event| if let Event::Listening(results) = event { Some(results[0].bound.clone()) } else { None });
+    assert_eq!(again, Ok(proxy));
     visit(proxy, b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
     setup.wait_for_count(1);
 
@@ -427,6 +430,28 @@ fn the_scope_belongs_to_the_project() {
 }
 
 #[test]
+fn replace_rules_belong_to_the_project() {
+    let setup = setup();
+    let rule = ReplaceRule {
+        enabled: true,
+        side: Side::Request,
+        part: Part::Header,
+        find: String::new(),
+        with: "X: 1".into(),
+        regex: false,
+        comment: "mine".into(),
+    };
+    let rules = Rules { rules: vec![rule], in_scope_only: true };
+    setup.engine.set_replace_rules(rules.clone());
+    let path = setup.folder.path().join("one.semi");
+    opened(&setup, setup.engine.save_as(&path)).unwrap();
+    opened(&setup, setup.engine.new_project()).unwrap();
+    assert_eq!(setup.engine.replace_rules(), Rules::default());
+    opened(&setup, setup.engine.open_project(&path)).unwrap();
+    assert_eq!(setup.engine.replace_rules(), rules);
+}
+
+#[test]
 fn messages_that_wait_are_told() {
     let setup = setup();
     let proxy = setup.listen(&[any()])[0].clone().unwrap();
@@ -538,7 +563,7 @@ fn a_row_can_go_to_the_repeater() {
         let start = Start { host: "x.test".into(), port: 8443, tls: true, method: "POST".into(), target: "/a".into(), head, started_ms: 0 };
         let id = store.begin(start).await;
         store.body(id, Side::Request, b"abc".to_vec()).await;
-        store.edited(id, Side::Request, b"GET /edited HTTP/1.1\r\n\r\n".to_vec(), vec![]).await;
+        store.edited(id, Side::Request, b"GET /edited HTTP/1.1\r\n\r\n".to_vec(), Some(vec![])).await;
         store.flush().await;
     });
     setup.engine.repeater_from(1, Version::Original).unwrap();

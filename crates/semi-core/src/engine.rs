@@ -26,6 +26,7 @@ use crate::intruder::template::auto_mark;
 use crate::proxy::intercept::Interceptor;
 use crate::proxy::{ListenResult, Proxy, ProxyConfig, Services};
 use crate::repeater::{self, Entry, Tab};
+use crate::replace::Rules;
 use crate::scope::Scope;
 use crate::sender::{SendOptions, Target, send};
 use crate::store::{Change, DEFAULT_BODY_LIMIT, Message, Row, Side, State, Store, StoreError, Version};
@@ -238,6 +239,16 @@ impl Engine {
         }
     }
 
+    /// The rules of the project that change every message on its way.
+    pub fn replace_rules(&self) -> Rules {
+        self.shared.interceptor.rules()
+    }
+
+    pub fn set_replace_rules(&self, rules: Rules) {
+        self.store().set_setting("replace", &rules.to_json());
+        self.shared.interceptor.set_rules(rules);
+    }
+
     pub fn intruder_tabs(&self) -> Vec<runner::Tab> {
         runner::tabs(&self.store()).unwrap_or_default()
     }
@@ -286,6 +297,7 @@ impl Engine {
         let task = self.shared.handle.spawn(async move {
             let told = attack.clone();
             let result = runner::run(store.clone(), id, config, scope, progress.clone(), move || told.dirty.notify_one()).await;
+            progress.ended.store(true, Ordering::Release);
             let problem = result.err().or_else(|| locked(&progress.problem).clone());
             let done = *progress.phase.borrow() == Phase::Done;
             let _ = tokio::task::spawn_blocking(move || runner::finish(&store, id, done, problem)).await;
@@ -666,6 +678,7 @@ impl Shared {
                 sending.abort();
             }
             self.interceptor.set_scope(store.scope());
+            self.interceptor.set_rules(store.setting("replace").and_then(|text| Rules::from_json(&text)).unwrap_or_default());
             let attacks = std::mem::take(&mut *locked(&self.attacks));
             let _ = self.work.send(Work::Project(number, store.clone()));
             self.watch(&store, number);
@@ -756,7 +769,11 @@ impl OpenAttack {
     fn info(&self) -> AttackInfo {
         let mut info = self.info.clone();
         if let Some(progress) = &self.progress {
-            info.phase = *progress.phase.borrow();
+            let ended = progress.ended.load(Ordering::Acquire);
+            info.phase = match *progress.phase.borrow() {
+                Phase::Stopped if !ended => Phase::Running,
+                phase => phase,
+            };
             info.sent = progress.sent.load(Ordering::Relaxed);
             info.failed = progress.failed.load(Ordering::Relaxed);
             info.problem = locked(&progress.problem).clone();

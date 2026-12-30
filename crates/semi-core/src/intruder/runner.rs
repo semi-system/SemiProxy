@@ -1,6 +1,6 @@
 //! Sends the requests of an attack on several connections, and keeps what comes back in the project.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -183,6 +183,8 @@ pub enum ResultColumn {
 /// What everybody can see of an attack that is running.
 pub(crate) struct Progress {
     pub phase: watch::Sender<Phase>,
+    /// All results are written. They come a little later than the wish to stop.
+    pub ended: AtomicBool,
     pub sent: AtomicU64,
     pub failed: AtomicU64,
     pub problem: Mutex<Option<String>>,
@@ -192,6 +194,7 @@ impl Progress {
     pub fn new() -> Progress {
         Progress {
             phase: watch::Sender::new(Phase::Running),
+            ended: AtomicBool::new(false),
             sent: AtomicU64::new(0),
             failed: AtomicU64::new(0),
             problem: Mutex::default(),

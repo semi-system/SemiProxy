@@ -9,6 +9,7 @@ pub mod filter;
 pub mod intruder;
 pub mod proxy;
 pub mod repeater;
+pub mod replace;
 pub mod sample;
 pub mod scope;
 pub mod sender;

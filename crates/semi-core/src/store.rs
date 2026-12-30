@@ -14,6 +14,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use semi_http::{Framing, decode_body, parse_head, request_framing};
+use serde::{Deserialize, Serialize};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
 
 const APPLICATION_ID: u32 = 0x536d_5078;
@@ -68,7 +69,8 @@ const MIGRATIONS: [&str; 3] = [
 ",
 ];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Side {
     Request,
     Response,
@@ -239,7 +241,7 @@ enum Job {
     ResponseHead(u64, Vec<u8>),
     Body(u64, Side, Vec<u8>),
     Finish(u64, Finish),
-    Edited(u64, Side, Vec<u8>, Vec<u8>),
+    Edited(u64, Side, Vec<u8>, Option<Vec<u8>>),
     /// Something of another part. What it gives back is run once it is known whether all of it is in the file.
     Write(Box<dyn FnOnce(&Connection) -> AfterCommit + Send>),
     Annotate(u64, String, u8),
@@ -375,9 +377,9 @@ impl Store {
         self.queue(part.len(), Job::Body(id, side, part)).await;
     }
 
-    /// What was passed on in place of the message that had come.
-    pub async fn edited(&self, id: u64, side: Side, head: Vec<u8>, body: Vec<u8>) {
-        self.queue(head.len() + body.len(), Job::Edited(id, side, head, body)).await;
+    /// What was passed on in place of the message that had come. Without a body it is still the same.
+    pub async fn edited(&self, id: u64, side: Side, head: Vec<u8>, body: Option<Vec<u8>>) {
+        self.queue(head.len() + body.as_ref().map_or(0, Vec::len), Job::Edited(id, side, head, body)).await;
     }
 
     /// Writes something of another part of SemiProxy, and waits for it. If it fails, nothing of it is written.
@@ -671,7 +673,15 @@ pub(crate) fn edited_message(connection: &Connection, id: u64, side: Side) -> Re
     };
     let head: Option<Option<Vec<u8>>> = connection.prepare_cached(sql)?.query_row([id], |row| row.get(0)).optional()?;
     let Some(head) = head.flatten() else { return Ok(None) };
-    Ok(Some(Message { head, body: body_of(connection, id, side as u8 + EDITED)?, cut: false }))
+    let own: bool = connection
+        .prepare_cached("SELECT EXISTS(SELECT 1 FROM body WHERE exchange = ?1 AND side = ?2)")?
+        .query_row(params![id, side as u8 + EDITED], |row| row.get(0))?;
+    if own {
+        return Ok(Some(Message { head, body: body_of(connection, id, side as u8 + EDITED)?, cut: false }));
+    }
+    // Only its head was changed.
+    let original = message(connection, id.cast_unsigned(), side)?;
+    Ok(Some(Message { head, ..original }))
 }
 
 /// Added to the side of a body that was changed.
@@ -827,9 +837,11 @@ impl Writer {
                     Side::Response => "UPDATE exchange SET edited = 1, response_edited_head = ?2 WHERE id = ?1",
                 };
                 self.connection.prepare_cached(sql)?.execute(params![id.cast_signed(), head])?;
-                self.connection
-                    .prepare_cached("INSERT OR REPLACE INTO body(exchange, side, part, data) VALUES (?1, ?2, 1, ?3)")?
-                    .execute(params![id.cast_signed(), side as u8 + EDITED, body])?;
+                if let Some(body) = body {
+                    self.connection
+                        .prepare_cached("INSERT OR REPLACE INTO body(exchange, side, part, data) VALUES (?1, ?2, 1, ?3)")?
+                        .execute(params![id.cast_signed(), side as u8 + EDITED, body])?;
+                }
                 self.changed.insert(id);
             }
             Job::Annotate(id, notes, color) => {
