@@ -80,7 +80,8 @@ impl Engine {
     }
 
     /// Sends a request for a tab of the Repeater, where it is kept with its answer.
-    pub async fn send_now(&self, tab: u64, target: &Target, request: &[u8], options: &SendOptions) -> Result<Sent, String> {
+    /// Tells the number under which it is kept as well.
+    pub async fn send_now(&self, tab: u64, target: &Target, request: &[u8], options: &SendOptions) -> (Option<u64>, Result<Sent, String>) {
         let store = self.store();
         let route = locked(&self.shared.config).upstream.clone();
         let options = SendOptions { route, body_limit: SHOWN as u64, ..options.clone() };
@@ -89,13 +90,28 @@ impl Engine {
         let total_ms = u32::try_from(begun.elapsed().as_millis()).unwrap_or(u32::MAX);
         let (events, kept) = (self.shared.events.clone(), result.clone());
         let (target, request) = (target.clone(), request.to_vec());
-        let _ = tokio::task::spawn_blocking(move || {
-            if let Ok(Some(entry)) = repeater::remember(&store, tab, &target, request, kept, total_ms) {
-                events.push(Event::RepeaterDone { tab, entry });
-            }
-        })
-        .await;
-        result
+        let kept = tokio::task::spawn_blocking(move || {
+            let entry = repeater::remember(&store, tab, &target, request, kept, total_ms).ok().flatten()?;
+            events.push(Event::RepeaterDone { tab, entry });
+            Some(entry)
+        });
+        (kept.await.ok().flatten(), result)
+    }
+
+    /// The target and both messages of something that was sent from the Repeater.
+    pub fn entry(&self, id: u64) -> Result<Option<(Target, MessageView, MessageView)>, StoreError> {
+        let store = self.store();
+        let Some(entry) = repeater::entry(&store, id)? else { return Ok(None) };
+        let (sent, head, body) = store.read(|connection| repeater::messages(connection, id))?.unwrap_or_default();
+        let (request_head, request_body) = semi_http::message_parts(&sent);
+        let request = Message { head: request_head.to_vec(), body: request_body.to_vec(), cut: false };
+        let response = Message { head, body, cut: entry.cut };
+        Ok(Some((entry.target, make_view(request, true, None), make_view(response, entry.problem.is_none(), entry.problem))))
+    }
+
+    /// Another one for every project that is opened: numbers of rows only mean something together with it.
+    pub fn project_number(&self) -> u64 {
+        locked(&self.shared.project).number
     }
 }
 

@@ -10,10 +10,11 @@ mod tools;
 use std::io;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use semi_core::engine::Engine;
+use semi_core::filter::Cancel;
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 use tokio::task::{JoinHandle, JoinSet};
@@ -39,8 +40,14 @@ pub struct Server {
     port: u16,
     file: PathBuf,
     stop: watch::Sender<bool>,
+    cancel: Cancel,
     task: Option<JoinHandle<()>>,
     handle: tokio::runtime::Handle,
+}
+
+/// A crash may have left it, and somebody else may have the port by now.
+pub fn forget_place(folder: &Path) {
+    let _ = std::fs::remove_file(folder.join(FILE));
 }
 
 /// Something that nobody can guess.
@@ -64,10 +71,18 @@ impl Server {
         let port = listener.local_addr().map_err(|error| error.to_string())?.port();
         let file = folder.join(FILE);
         bridge::write_place(&file, port, token).map_err(|error| format!("{} cannot be written: {error}", file.display()))?;
-        let tools = Arc::new(Tools { engine: Arc::downgrade(engine), rights, secrets: Secrets::new() });
         let (stop, stopped) = watch::channel(false);
+        let cancel = Cancel::default();
+        let tools = Arc::new(Tools {
+            engine: Arc::downgrade(engine),
+            rights,
+            secrets: Secrets::new(),
+            stop: stopped.clone(),
+            cancel: cancel.clone(),
+            project: Mutex::default(),
+        });
         let task = handle.spawn(accept(listener, port, token.into(), Arc::new(Protocol { tools }), stopped));
-        Ok(Server { port, file, stop, task: Some(task), handle })
+        Ok(Server { port, file, stop, cancel, task: Some(task), handle })
     }
 
     pub fn port(&self) -> u16 {
@@ -79,6 +94,7 @@ impl Drop for Server {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.file);
         let _ = self.stop.send(true);
+        self.cancel.cancel();
         if let Some(task) = self.task.take() {
             // Whatever is being done still uses the engine.
             let _ = self.handle.block_on(async { tokio::time::timeout(Duration::from_secs(5), task).await });

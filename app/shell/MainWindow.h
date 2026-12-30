@@ -89,6 +89,7 @@ private:
     QMenu *m_recent = nullptr;
     QLabel *m_listening, *m_project, *m_ai;
     QStringList m_aiCalls; // the newest first
+    AiAccess m_aiAccess;   // as it is now
     std::function<void()> m_afterSaving; // what waits until the project is saved
     quint64 m_saving = 0;
     bool m_leaving = false; // everything that had to be asked has been asked

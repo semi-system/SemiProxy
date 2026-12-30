@@ -519,6 +519,7 @@ fn find_browsers() -> Vec<BrowserItem> {
 
 fn open_core(waker: UniquePtr<ffi::UiWaker>, folder: &str) -> Result<Box<Core>, String> {
     let waker = Waker(waker);
+    semi_mcp::forget_place(Path::new(folder));
     guarded(|| Engine::start(Path::new(folder), Arc::new(move || waker.wake())))
         .map(|engine| Box::new(Core(Arc::new(engine), Mutex::default(), PathBuf::from(folder))))
 }

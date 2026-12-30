@@ -42,7 +42,7 @@ Function ${un}WaitUntilClosed
   ClearErrors
   FileOpen $0 "$INSTDIR\semiproxy.exe" a
   IfErrors 0 closed
-  MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "SemiProxy is still running. Close it first." /SD IDCANCEL IDRETRY again
+  MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "SemiProxy is still running, or an AI program is using it. Close both first." /SD IDCANCEL IDRETRY again
   SetErrorLevel 5
   Quit
   closed:

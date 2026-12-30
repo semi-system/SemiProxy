@@ -287,7 +287,9 @@ fn it_sends_only_with_leave_and_into_the_scope() {
     assert_eq!(String::from_utf8_lossy(&server.received()[0]), expected);
     // The user sees it, all in one tab.
     let mark = head.split("sid=").nth(1).unwrap().lines().next().unwrap();
-    setup.call("send_request", json!({ "url": url, "raw": format!("GET /again HTTP/1.1\nHost: x\nCookie: sid={mark}\n\n") })).unwrap();
+    setup
+        .call("send_request", json!({ "url": url, "raw": format!("GET /again HTTP/1.1\nHost: 127.0.0.1\nCookie: sid={mark}\n\n") }))
+        .unwrap();
     assert!(String::from_utf8_lossy(&server.received()[1]).contains("\r\nCookie: sid=from-the-server\r\n"));
     let tabs = setup.engine().repeater_tabs();
     assert_eq!((tabs.len(), tabs[0].name.as_str(), setup.engine().repeater_entries(tabs[0].id).len()), (1, "AI", 2));
@@ -363,4 +365,179 @@ fn the_server_goes_when_it_is_turned_off() {
     setup.server.take();
     assert!(begun.elapsed() < Duration::from_secs(2));
     assert!(TcpStream::connect(("127.0.0.1", port)).is_err() && !setup.folder.path().join("mcp.json").exists());
+}
+
+fn scope(rules: &[(bool, String)]) -> Scope {
+    let rule = |(include, text): &(bool, String)| ScopeRule { enabled: true, include: *include, text: text.clone(), regex: false };
+    Scope { rules: rules.iter().map(rule).collect() }
+}
+
+#[test]
+fn nothing_gets_around_the_scope() {
+    let setup = Setup::new(true, true);
+    let server = setup.runtime.block_on(TestServer::plain(Script::Reply(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".to_vec())));
+    let base = format!("http://127.0.0.1:{}", server.port());
+    setup.engine().set_scope(scope(&[(true, format!("{base}/app")), (false, format!("{base}/app/logout"))]));
+    let raw =
+        |line: &str| setup.call("send_request", json!({ "url": format!("{base}/app/"), "raw": format!("{line} HTTP/1.1\nHost: x\n\n") }));
+    assert!(raw("GET /app/fine").is_ok());
+    for line in [
+        "GET /admin",
+        "DELETE /app/logout",
+        "GET /app/../admin",
+        "GET /app/%2e%2e/admin",
+        "GET /app/%252e%252e/admin",
+        "GET /app/%6cogout",
+        "GET /app//logout",
+        "GET /app/./logout",
+        "GET /app/x/..;/logout",
+        "GET /app/logout;a=1",
+        "GET /app\\..\\admin",
+    ] {
+        assert!(raw(line).unwrap_err().contains("not in scope"), "{line}");
+    }
+    assert!(raw("GET http://evil.test/").unwrap_err().contains("has to begin with /"));
+    let hidden = "GET /app/ HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\nGET /admin HTTP/1.1\r\n\r\n";
+    let two =
+        |raw: &str| setup.call("start_attack", json!({ "url": format!("{base}/app/"), "raw": raw, "payloads": [{ "items": ["a"] }] }));
+    assert!(two(&hidden.replace("Host: x", "Host: §x§\r\nTransfer-Encoding: chunked")).unwrap_err().contains("more after the end"));
+    assert_eq!(server.received().len(), 1);
+
+    // Payloads are part of the request as well.
+    let started = setup.call(
+        "start_attack",
+        json!({ "url": format!("{base}/app/"), "raw": "GET /§app/x§ HTTP/1.1\nHost: x\n\n", "url_encode": false,
+                "payloads": [{ "items": ["app/logout", "admin", "app/y", "app/../admin"] }] }),
+    );
+    let results = finished(&setup, &started.unwrap()["attack_id"]);
+    let errors: Vec<_> = results["results"].as_array().unwrap().iter().map(|row| !row["error"].is_null()).collect();
+    assert_eq!(errors, [false, true, true, false, true]);
+    let asked: Vec<_> =
+        server.received().iter().map(|request| String::from_utf8_lossy(request).split(' ').nth(1).unwrap().to_owned()).collect();
+    assert_eq!(asked.len(), 3);
+    assert!(asked.contains(&"/app/x".to_owned()) && asked.contains(&"/app/y".to_owned()), "{asked:?}");
+}
+
+fn finished(setup: &Setup, id: &Value) -> Value {
+    let begun = Instant::now();
+    loop {
+        let results = setup.call("attack_results", json!({ "attack_id": id })).unwrap();
+        if results["state"] == json!("done") {
+            return results;
+        }
+        assert!(begun.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn hidden_values_stay_hidden_and_at_home() {
+    let setup = Setup::new(true, true);
+    let first = setup.runtime.block_on(TestServer::plain(Script::Routes(vec![
+        ("/away", b"HTTP/1.1 307 Go\r\nLocation: http://localhost:PORT/x\r\nContent-Length: 0\r\n\r\n".to_vec()),
+        (
+            "/",
+            b"HTTP/1.1 200 OK\r\nSet-Cookie: sid=server-secret-9\r\nContent-Length: 34\r\n\r\nNo results for very-secret-value-1".to_vec(),
+        ),
+    ])));
+    let base = format!("http://127.0.0.1:{}", first.port());
+    setup.engine().set_scope(scope(&[(true, base.clone()), (true, "http://localhost".into())]));
+    let start = Start {
+        host: "127.0.0.1".into(),
+        port: first.port(),
+        tls: false,
+        method: "GET".into(),
+        target: "/".into(),
+        head: b"GET / HTTP/1.1\r\nCookie: sid=very-secret-value-1\r\n\r\n".to_vec(),
+        started_ms: 1,
+    };
+    let store = setup.engine().store();
+    let id = setup.runtime.block_on(async {
+        let id = store.begin(start).await;
+        store.flush().await;
+        id
+    });
+    let shown = setup.call("get_exchange", json!({ "id": id })).unwrap();
+    let mark = shown["request"]["head"].as_str().unwrap().split("sid=").nth(1).unwrap().to_owned();
+    // A page that repeats it, an attack that uses it, and an answer out of which one is taken.
+    let echo = setup.call("send_request", json!({ "url": format!("{base}/?q={mark}") })).unwrap();
+    assert!(String::from_utf8_lossy(&first.received()[0]).contains("q=very-secret-value-1"));
+    assert_eq!(echo["body"], json!(format!("No results for {mark}")));
+    let started = setup.call(
+        "start_attack",
+        json!({ "url": format!("{base}/"), "raw": "GET /?q=§x§ HTTP/1.1\nHost: 127.0.0.1\n\n", "payloads": [{ "items": [mark] }], "extracts": ["sid=([^;]+)"] }),
+    );
+    let results = finished(&setup, &started.unwrap()["attack_id"]);
+    assert_eq!(results["results"][1]["payloads"], json!([mark]));
+    assert!(!results.to_string().contains("secret"), "{results}");
+
+    // It is not given to somebody else, whoever asks for it.
+    let ask = |extra: Value| {
+        let mut arguments = json!({ "url": format!("{base}/away"), "follow_redirects": true, "headers": [format!("X-Api-Key: {mark}")] });
+        arguments.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        setup.call("send_request", arguments)
+    };
+    assert_eq!(ask(json!({})).unwrap()["redirects"], json!(0));
+    assert!(ask(json!({ "headers": ["Host: evil.test", format!("X: {mark}")] })).unwrap_err().contains("names another host"));
+}
+
+#[test]
+fn long_answers_are_read_without_sending_again() {
+    let setup = Setup::new(true, true);
+    let body = "y".repeat(50_000);
+    let answer = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+    let server = setup.runtime.block_on(TestServer::plain(Script::Reply(answer.into_bytes())));
+    let url = format!("http://127.0.0.1:{}/order", server.port());
+    setup.include(&url);
+    let sent = setup.call("send_request", json!({ "url": url, "method": "POST" })).unwrap();
+    assert!(sent.get("next_offset").is_none() && sent["more"].as_str().unwrap().contains("get_sent"));
+    let rest = setup.call("get_sent", json!({ "entry_id": sent["entry_id"], "offset": 49_995 })).unwrap();
+    assert_eq!(rest["response"]["body"], json!("yyyyy"));
+    assert_eq!(server.received().len(), 1);
+}
+
+#[test]
+fn another_project_is_told() {
+    let setup = Setup::new(false, true);
+    let id = setup.add("old.test", "/", LOGIN, WELCOME);
+    assert!(setup.call("get_exchange", json!({ "id": id })).is_ok());
+    let wanted = setup.engine().new_project();
+    let begun = Instant::now();
+    while !setup.engine().poll().iter().any(|event| matches!(event, Event::ProjectOpened { request, .. } if *request == wanted)) {
+        assert!(begun.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    setup.add("new.test", "/", LOGIN, WELCOME);
+    assert!(setup.call("get_exchange", json!({ "id": id })).unwrap_err().contains("Another project is open now"));
+    assert_eq!(setup.call("get_exchange", json!({ "id": id })).unwrap()["url"], json!("https://new.test/"));
+}
+
+#[test]
+fn several_requests_at_once() {
+    let setup = Setup::new(false, true);
+    let ping = |id: u64| json!({ "jsonrpc": "2.0", "id": id, "method": "ping" });
+    let (status, answers) = setup.post(&json!([ping(1), { "jsonrpc": "2.0", "method": "notifications/initialized" }, ping(2)]));
+    assert_eq!((status, answers.as_array().unwrap().len(), &answers[1]["id"]), (200, 2, &json!(2)));
+}
+
+#[test]
+fn closing_does_not_leave_anything_running() {
+    let mut setup = Setup::new(false, true);
+    setup.runtime.block_on(semi_core::sample::fill(&setup.engine().store(), 5000));
+    let port = setup.port();
+    let body = json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": { "name": "search_history",
+        "arguments": { "text": "(a|b|c|d)*zzzz", "regex": true, "bodies": true } } })
+    .to_string();
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    write!(
+        stream,
+        "POST /mcp HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {TOKEN}\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+    .unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    let begun = Instant::now();
+    setup.server.take();
+    // `Setup` looks whether the engine is free now.
+    assert!(begun.elapsed() < Duration::from_secs(2), "{:?}", begun.elapsed());
 }

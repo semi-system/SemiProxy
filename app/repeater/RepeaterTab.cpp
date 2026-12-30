@@ -199,6 +199,7 @@ void RepeaterTab::go(int place)
     if (place == m_entries.size()) {
         // Back to what was not sent yet.
         m_shown = *m_draft;
+        m_requestLoad = m_responseLoad = 0; // Whatever is on its way comes too late.
         m_request->setMessage({m_shown, {}, {}, {}});
         m_response->clear();
     } else {

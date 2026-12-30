@@ -53,7 +53,7 @@ Programs that start a command instead can use `semiproxy --mcp`; SemiProxy itsel
 
 - It is off until you turn it on, only listens on this computer, and needs the token. Websites cannot reach it.
 - An AI can search and read the history, the site map, WebSocket messages and results of Intruder. Only if you allow it, it can also send requests and start attacks of up to 10,000 requests, and only to addresses that a rule of your **scope** includes. Without such a rule it can send nothing.
-- Cookies, tokens and passwords are hidden from it. It sees a mark such as `[hidden:3fa94c21be07]`, and when it sends that to the same site, SemiProxy puts the real value in. What is a secret is guessed from names and shapes, so some can still get through: whatever an AI reads goes to whoever runs it.
+- Cookies, tokens and passwords are hidden from it. It sees a mark such as `[hidden:3fa94c21be07]`, and when it sends that to the same site, SemiProxy puts the real value in. What is a secret is guessed from names and shapes, so some can still get through, and by searching it can find out whether a text is there. Whatever an AI reads goes to whoever runs it.
 - Sites can write text that is meant to mislead an AI. SemiProxy tells it so, but keep the scope small, and look at what it does: everything it sends is in the tab **AI** of Repeater or in Intruder, and the status bar shows its last calls.
 
 ## The certificate

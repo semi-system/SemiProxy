@@ -218,7 +218,7 @@ void SettingsDialog::makeAiSection(QVBoxLayout *all)
     m_aiRights->setCurrentIndex(ai.send ? 1 : 0);
     m_aiHide->setChecked(ai.hideSecrets);
     m_aiHide->setToolTip(tr("They see a mark in place of each, and can still use it for the same site. What is a secret is guessed from names, so some "
-                            "can get through."));
+                            "can get through, and a search can still find out whether a text is there."));
     m_aiPort->setRange(1024, 65535);
     m_aiPort->setValue(ai.port);
     m_aiPort->setPrefix(tr("Port "));
@@ -241,11 +241,19 @@ void SettingsDialog::makeAiSection(QVBoxLayout *all)
     const auto json = [](const QJsonObject &server) {
         return QString::fromUtf8(QJsonDocument(QJsonObject{{u"mcpServers"_s, QJsonObject{{u"semiproxy"_s, server}}}}).toJson());
     };
+    offer(tr("VS Code"), [](const AiAccess &ai) {
+        const QJsonObject server{{u"type"_s, u"http"_s}, {u"url"_s, ai.url()}, {u"headers"_s, QJsonObject{{u"Authorization"_s, u"Bearer "_s + ai.token}}}};
+        return QString::fromUtf8(QJsonDocument(QJsonObject{{u"servers"_s, QJsonObject{{u"semiproxy"_s, server}}}}).toJson());
+    });
     offer(tr("Programs that take an address"), [json](const AiAccess &ai) {
         return json({{u"type"_s, u"http"_s}, {u"url"_s, ai.url()}, {u"headers"_s, QJsonObject{{u"Authorization"_s, u"Bearer "_s + ai.token}}}});
     });
     offer(tr("Programs that start a command"), [json](const AiAccess &) {
-        return json({{u"command"_s, QDir::toNativeSeparators(QCoreApplication::applicationFilePath())}, {u"args"_s, QJsonArray{u"--mcp"_s}}});
+        QJsonArray arguments{u"--mcp"_s};
+        const QStringList own = QCoreApplication::arguments();
+        if (const qsizetype data = own.indexOf(u"--data"_s); data > 0 && data + 1 < own.size())
+            arguments << u"--data"_s << QDir(own[data + 1]).absolutePath();
+        return json({{u"command"_s, QDir::toNativeSeparators(QCoreApplication::applicationFilePath())}, {u"args"_s, arguments}});
     });
     copy->setMenu(menu);
     auto *fresh = new QPushButton(tr("New token"));

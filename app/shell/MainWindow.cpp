@@ -213,12 +213,16 @@ void MainWindow::applySettings(const AppSettings &settings)
     m_core->setBodyLimit(quint64(settings.bodyLimitMb) << 20);
     m_core->setPassthrough(settings.passthrough);
     m_core->setServers(settings.http2, settings.upstream);
-    m_banners->remove(u"ai"_s);
-    const QString problem = m_core->setAiAccess(settings.ai);
-    if (!problem.isEmpty())
-        m_banners->show(u"ai"_s, tr("AI programs have no access. %1").arg(problem), {{tr("Settings"), [this] { openSettings(); }}});
-    m_ai->setVisible(settings.ai.on && problem.isEmpty());
-    m_ai->setText(settings.ai.send ? tr("AI may read and send") : tr("AI may read"));
+    // Whoever is working through it would lose everything that it knows.
+    if (settings.ai != m_aiAccess) {
+        m_banners->remove(u"ai"_s);
+        const QString problem = m_core->setAiAccess(settings.ai);
+        m_aiAccess = problem.isEmpty() ? settings.ai : AiAccess();
+        if (!problem.isEmpty())
+            m_banners->show(u"ai"_s, tr("AI programs have no access. %1").arg(problem), {{tr("Settings"), [this] { openSettings(); }}});
+        m_ai->setVisible(m_aiAccess.on);
+        m_ai->setText(settings.ai.send ? tr("AI may read and send") : tr("AI may read"));
+    }
     m_banners->remove(u"listening"_s);
     if (const QString error = m_core->listen(settings.listeners); !error.isEmpty())
         m_banners->show(u"listening"_s, error, {{tr("Change port"), [this] { openSettings(); }}});

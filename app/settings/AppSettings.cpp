@@ -1,5 +1,6 @@
 #include "AppSettings.h"
 
+#include <QFile>
 #include <QSettings>
 
 using namespace Qt::StringLiterals;
@@ -31,6 +32,8 @@ AppSettings AppSettings::load()
     return settings;
 }
 
+static void keepPrivate(const QSettings &store);
+
 void AppSettings::save() const
 {
     QSettings store;
@@ -52,6 +55,18 @@ void AppSettings::save() const
     store.setValue(u"storage/bodyLimitMb"_s, bodyLimitMb);
     store.setValue(u"browser/path"_s, browser);
     store.setValue(u"projects/recent"_s, recentProjects);
+    store.sync();
+    keepPrivate(store);
+}
+
+// There are passwords in it.
+static void keepPrivate(const QSettings &store)
+{
+#ifdef Q_OS_UNIX
+    QFile::setPermissions(store.fileName(), QFile::ReadOwner | QFile::WriteOwner);
+#else
+    Q_UNUSED(store)
+#endif
 }
 
 void AppSettings::addRecent(const QString &path)

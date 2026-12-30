@@ -96,3 +96,16 @@ fn an_expression_is_fast_for_many_addresses() {
     }
     assert!(begun.elapsed() < std::time::Duration::from_secs(3), "{:?}", begun.elapsed());
 }
+
+#[test]
+fn a_scope_that_names_nothing_names_nothing() {
+    assert!(Scope::default().contains("https://a.test/") && !Scope::default().names("https://a.test/"));
+    assert!(!scope(&[(false, "b.test")]).names("https://a.test/"));
+    let named = scope(&[(true, "https://a.test/app"), (false, "https://a.test/app/private")]);
+    for fine in ["https://a.test/app", "https://a.test/app/", "https://a.test/app/x?back=/../admin", "https://a.test/app/a%20b"] {
+        assert!(named.names(fine), "{fine}");
+    }
+    for wrong in ["https://a.test/app/../x", "https://a.test/app/%70rivate", "https://a.test/app/a/..%2fprivate", "https://a.test/"] {
+        assert!(!named.names(wrong), "{wrong}");
+    }
+}

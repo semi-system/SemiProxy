@@ -17,7 +17,7 @@ use crate::proxy::connect::{Place, Server, connect};
 use crate::proxy::http::is_waiting;
 use crate::proxy::upstream::Route;
 use crate::scope::Scope;
-use crate::sender::{Answer, Failure, Redirects, SendOptions, Target, exchange, offer, prepare, send};
+use crate::sender::{Answer, Failure, Redirects, SendOptions, Target, exchange, offer, prepare, send, stays_inside};
 use crate::store::{Store, StoreError};
 
 /// How much of a body is searched for matches.
@@ -60,6 +60,9 @@ pub struct Config {
     pub matches: Vec<Match>,
     /// Expressions. The first group is what is shown, or everything without one.
     pub extracts: Vec<String>,
+    /// Whether every single request has to stay in what the scope names, because somebody else than the user has written them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub confined: bool,
 }
 
 mod as_base64 {
@@ -94,6 +97,7 @@ impl Config {
             redirects: Redirects::Never,
             matches: Vec::new(),
             extracts: Vec::new(),
+            confined: false,
         }
     }
 
@@ -257,6 +261,7 @@ pub(crate) async fn run(
         timeout: Duration::from_secs(config.timeout_s.max(1)),
         body_limit: way.1,
         route: way.0,
+        confined: config.confined,
     };
     let work = Arc::new(Work {
         options,
@@ -338,7 +343,11 @@ async fn worker(work: Arc<Work>, results: mpsc::Sender<Outcome>) {
 async fn fire(work: &Work, shot: Shot, server: &mut Option<Server>) -> Outcome {
     let request = prepare(&shot.request, &work.options);
     let mut tries = 0;
+    let inside = if work.config.confined { stays_inside(&work.scope, &work.config.target, &request) } else { Ok(()) };
     let (answer, duration) = loop {
+        if let Err(why) = &inside {
+            break (Err(why.clone()), Duration::ZERO);
+        }
         pace(work).await;
         let (answer, duration) = if work.config.redirects == Redirects::Never {
             on_connection(work, &request, server).await

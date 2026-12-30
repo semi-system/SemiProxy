@@ -10,6 +10,7 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+aho-corasick.workspace = true
 openssl.workspace = true
 regex.workspace = true
 semi-core.workspace = true

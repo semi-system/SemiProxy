@@ -1,7 +1,7 @@
 //! Sends requests that were written by hand. They go out as they are, however wrong, and whatever comes back is shown.
 
-use std::sync::PoisonError;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use semi_http::{
@@ -66,6 +66,8 @@ pub struct SendOptions {
     pub body_limit: u64,
     /// The way to the server.
     pub route: Route,
+    /// Whether everything has to stay in what the scope names, see [`stays_inside`].
+    pub confined: bool,
 }
 
 impl Default for SendOptions {
@@ -77,6 +79,7 @@ impl Default for SendOptions {
             timeout: Duration::from_secs(60),
             body_limit: DEFAULT_BODY_LIMIT,
             route: None,
+            confined: false,
         }
     }
 }
@@ -109,7 +112,7 @@ pub async fn send(target: &Target, raw: &[u8], options: &SendOptions, scope: &Sc
     loop {
         let mut sent = send_once(&target, request, options).await?;
         sent.redirects = redirects;
-        let Some((next, raw)) = follow(&sent, options.redirects, scope) else { return Ok(sent) };
+        let Some((next, raw)) = follow(&sent, options, scope) else { return Ok(sent) };
         if redirects == MAX_REDIRECTS {
             sent.problem = Some(format!("It goes on after {MAX_REDIRECTS} redirects"));
             return Ok(sent);
@@ -120,7 +123,8 @@ pub async fn send(target: &Target, raw: &[u8], options: &SendOptions, scope: &Sc
     }
 }
 
-pub(crate) fn prepare(raw: &[u8], options: &SendOptions) -> Vec<u8> {
+/// What goes out for it.
+pub fn prepare(raw: &[u8], options: &SendOptions) -> Vec<u8> {
     let raw = if options.update_length { update_length(raw) } else { raw.to_vec() };
     if options.close_connection { set_header(&raw, "Connection", b"close") } else { raw }
 }
@@ -164,6 +168,28 @@ pub(crate) struct Answer {
     pub keep: bool,
 }
 
+/// Whether a request that somebody else has written goes where the scope of the user says, and nowhere else. Fails with the reason.
+pub fn stays_inside(scope: &Scope, target: &Target, request: &[u8]) -> Result<(), String> {
+    let head = parse_head(request).ok().flatten().filter(|head| head.request().is_some());
+    let head =
+        head.ok_or("This is not a whole request: it needs a first line such as GET / HTTP/1.1, and an empty line after the headers")?;
+    let (_, path, version) = head.request().unwrap_or_default();
+    if !path.starts_with(b"/") {
+        // A proxy on the way would go to whatever stands there.
+        return Err("The path in the first line has to begin with /".into());
+    }
+    if version != b"HTTP/2" && !is_one_request(request) {
+        return Err("There is more after the end of this request, and nobody could tell where that goes".into());
+    }
+    let address = target.url(&String::from_utf8_lossy(path));
+    if !scope.names(&address) {
+        return Err(format!(
+            "{address} is not in scope, so nothing was sent. Ask the user to add it in Target, Scope. A scope that names nothing allows nothing here"
+        ));
+    }
+    Ok(())
+}
+
 /// Why there is no answer.
 #[derive(Debug)]
 pub(crate) struct Failure {
@@ -190,6 +216,14 @@ fn is_one_request(request: &[u8]) -> bool {
         || BodyReader::new(framing).feed(body, &mut Vec::new()).is_ok_and(|progress| progress.done && progress.consumed == body.len())
 }
 
+/// How far a request has gone out.
+#[derive(Default)]
+struct Sending {
+    moved: AtomicUsize,
+    /// When all of it was handed to the system, which may still have much of it to send.
+    done: OnceLock<Instant>,
+}
+
 /// One request and its answer on a connection that is open.
 pub(crate) async fn exchange(
     connection: &mut Connection,
@@ -203,14 +237,18 @@ pub(crate) async fn exchange(
     let upstream = connection.forward.as_ref().map(Forward::refusal);
     let one = http2.is_some() || is_one_request(request);
     let Connection { stream, buffer, .. } = connection;
-    let sent = AtomicBool::new(false);
+    let sent = Sending::default();
     let (mut read, mut write) = split(stream);
     let sending = async {
         // A server that has seen enough may close its side already and still have an answer.
-        if write.write_all(&ready).await.is_ok() {
-            let _ = write.flush().await;
+        for part in ready.chunks(64 * 1024) {
+            if write.write_all(part).await.is_err() {
+                break;
+            }
+            sent.moved.fetch_add(part.len(), Ordering::Relaxed);
         }
-        sent.store(true, Ordering::Relaxed);
+        let _ = write.flush().await;
+        let _ = sent.done.set(Instant::now());
         std::future::pending::<()>().await;
     };
     let receiving = receive(&mut read, buffer, request, options, begun, http2.is_some(), &sent);
@@ -240,17 +278,30 @@ async fn receive(
     options: &SendOptions,
     begun: Instant,
     http2: bool,
-    sent: &AtomicBool,
+    sent: &Sending,
 ) -> Result<Answer, Failure> {
     let mut answer = Answer::default();
-    let mut more = async |buffer: &mut Vec<u8>| -> Option<usize> {
+    // Even a slow line brings this much in a second.
+    let on_its_way = Duration::from_secs((request.len().min(32 << 20) / 100_000) as u64);
+    let mut before = 0;
+    let mut more = async |buffer: &mut Vec<u8>, answered: bool| -> Option<usize> {
         buffer.reserve(64 * 1024);
         loop {
-            match timeout(options.timeout, read.read_buf(buffer)).await {
-                Ok(size) => return Some(size.unwrap_or(0)),
-                // A server that still listens has no reason to say something.
-                Err(_) if !sent.swap(true, Ordering::Relaxed) => {}
-                Err(_) => return None,
+            // Whoever answers has seen the request. Until then it may still be on its way.
+            let rest = match sent.done.get() {
+                Some(done) if !answered => (options.timeout + on_its_way).saturating_sub(done.elapsed()),
+                _ => options.timeout,
+            };
+            if let Ok(size) = timeout(rest, read.read_buf(buffer)).await {
+                return Some(size.unwrap_or(0));
+            }
+            let moved = sent.moved.load(Ordering::Relaxed);
+            let goes_on = match sent.done.get() {
+                Some(done) => !answered && done.elapsed() < options.timeout + on_its_way,
+                None => std::mem::replace(&mut before, moved) != moved,
+            };
+            if !goes_on {
+                return None;
             }
         }
     };
@@ -268,14 +319,14 @@ async fn receive(
             Ok(None) => {}
             // Whatever it is, it is what came back.
             _ => {
-                while (buffer.len() as u64) < options.body_limit && matches!(more(buffer).await, Some(1..)) {}
+                while (buffer.len() as u64) < options.body_limit && matches!(more(buffer, answer.first_byte.is_some()).await, Some(1..)) {}
                 answer.length = buffer.len() as u64;
                 answer.body = std::mem::take(buffer);
                 answer.problem = Some(NOT_HTTP.into());
                 return Ok(answer);
             }
         }
-        match more(buffer).await {
+        match more(buffer, answer.first_byte.is_some()).await {
             Some(0) if buffer.is_empty() => {
                 return Err(Failure {
                     why: "The server closed the connection without an answer".into(),
@@ -338,7 +389,7 @@ async fn receive(
             answer.problem = Some(format!("It goes on without an end. This is what came within {seconds} seconds"));
             return Ok(answer);
         }
-        match more(buffer).await {
+        match more(buffer, true).await {
             Some(0) => {
                 if reader.end().is_err() {
                     answer.problem = Some("The server closed the connection before the end".into());
@@ -374,7 +425,8 @@ fn explain_silence(request: &[u8], seconds: f32) -> String {
 }
 
 /// The next request, if this is a redirect that may be followed.
-fn follow(sent: &Sent, redirects: Redirects, scope: &Scope) -> Option<(Target, Vec<u8>)> {
+fn follow(sent: &Sent, options: &SendOptions, scope: &Scope) -> Option<(Target, Vec<u8>)> {
+    let redirects = options.redirects;
     if redirects == Redirects::Never {
         return None;
     }
@@ -416,7 +468,11 @@ fn follow(sent: &Sent, redirects: Redirects, scope: &Scope) -> Option<(Target, V
     }
     let address = target.url("/");
     let host = address.split('/').nth(2).unwrap_or_default().to_owned();
-    Some((target, set_header(&raw, "Host", host.as_bytes())))
+    let raw = set_header(&raw, "Host", host.as_bytes());
+    if options.confined && stays_inside(scope, &target, &raw).is_err() {
+        return None;
+    }
+    Some((target, raw))
 }
 
 /// Where a `Location` leads from here.

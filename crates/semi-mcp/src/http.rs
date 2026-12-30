@@ -28,13 +28,11 @@ pub(crate) async fn serve(mut stream: TcpStream, port: u16, token: Arc<str>, pro
         let Ok(Some((head, body))) = request else { return };
         let (status, text) = match check(&head, port, &token) {
             Err((status, why)) => (status, format!(r#"{{"error":"{why}"}}"#)),
-            Ok(()) => tokio::select! {
-                answer = protocol.answer(&head, &body) => match answer {
-                    Answer::Nothing => ("202 Accepted", String::new()),
-                    Answer::Fine(text) => ("200 OK", text),
-                    Answer::Wrong(status, text) => (status, text),
-                },
-                () = stopped(&mut stop) => return,
+            // Whatever has begun ends by itself soon after the server is told to stop. Until then it uses the engine.
+            Ok(()) => match protocol.answer(&head, &body).await {
+                Answer::Nothing => ("202 Accepted", String::new()),
+                Answer::Fine(text) => ("200 OK", text),
+                Answer::Wrong(status, text) => (status, text),
             },
         };
         let kind = if text.is_empty() { "" } else { "Content-Type: application/json\r\n" };

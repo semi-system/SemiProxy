@@ -736,6 +736,7 @@ dependencies = [
 name = "semi-mcp"
 version = "0.1.0"
 dependencies = [
+ "aho-corasick",
  "openssl",
  "regex",
  "semi-core",

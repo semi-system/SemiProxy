@@ -10,6 +10,7 @@ publish = false
 license = "Apache-2.0"
 
 [workspace.dependencies]
+aho-corasick = "1"
 semi-core = { path = "crates/semi-core" }
 semi-http = { path = "crates/semi-http" }
 semi-mcp = { path = "crates/semi-mcp" }

@@ -191,3 +191,25 @@ async fn an_event_stream_is_not_waited_for_forever() {
     assert!(begun.elapsed() < Duration::from_secs(3), "{:?}", begun.elapsed());
     assert!(sent.body.starts_with(b"data: 0") && sent.problem.unwrap().contains("goes on without an end"));
 }
+
+#[tokio::test]
+async fn a_slow_upload_is_not_given_up() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let size = 24_000_000;
+    tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut got = 0;
+        let mut part = vec![0; 400_000];
+        while got + part.len() <= size {
+            got += stream.read_exact(&mut part).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(60)).await;
+        }
+        stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok").await.unwrap();
+        std::future::pending::<()>().await;
+    });
+    let request = [format!("POST / HTTP/1.1\r\nContent-Length: {size}\r\n\r\n").as_bytes(), &vec![b'a'; size]].concat();
+    let target = Target { host: "127.0.0.1".into(), port, tls: false, sni: None };
+    let options = SendOptions { timeout: Duration::from_millis(1500), ..SendOptions::default() };
+    assert_eq!(send(&target, &request, &options, &Scope::default()).await.unwrap().body, b"ok");
+}

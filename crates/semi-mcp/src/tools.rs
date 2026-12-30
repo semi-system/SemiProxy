@@ -1,6 +1,6 @@
 //! What an AI can do.
 
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use semi_core::codec::{self, Codec};
 use semi_core::compare::{Difference, Unit, compare};
@@ -11,14 +11,17 @@ use semi_core::intruder::attack::Kind;
 use semi_core::intruder::lists;
 use semi_core::intruder::payloads::{PayloadSet, SIGNS};
 use semi_core::intruder::runner::{Config, Match, Phase, ResultColumn};
-use semi_core::scope::Scope;
-use semi_core::sender::{Redirects, SendOptions, Target};
+use semi_core::intruder::template::clear_marks;
+use semi_core::sender::{Redirects, SendOptions, Target, prepare, stays_inside};
 use semi_core::store::{Side, State};
 use semi_core::websocket::WsFilter;
+use semi_http::parse_head;
 use serde_json::{Value, json};
+use tokio::sync::watch;
 
 use crate::Rights;
 use crate::secrets::Secrets;
+use crate::stopped;
 
 /// How much text an answer has if nobody asks for more, and at most.
 const USUAL: usize = 20_000;
@@ -32,6 +35,12 @@ pub(crate) struct Tools {
     pub engine: Weak<Engine>,
     pub rights: Rights,
     pub secrets: Secrets,
+    /// Set when the server is turned off, or the program is closed.
+    pub stop: watch::Receiver<bool>,
+    /// Ends a search that nobody waits for any more.
+    pub cancel: Cancel,
+    /// The project in which the numbers of rows were read that are known by now.
+    pub project: Mutex<Option<u64>>,
 }
 
 type Outcome = Result<Value, String>;
@@ -140,6 +149,13 @@ impl Tools {
                 &[],
             ),
             tool(
+                "get_sent",
+                "Read what was sent",
+                "Both messages of something that was sent with send_request, without sending it again.",
+                with(json!({ "entry_id": number("From send_request") })),
+                &["entry_id"],
+            ),
+            tool(
                 "convert",
                 "Encode, decode, hash",
                 "Changes how a text is written. guess finds out how it was encoded.",
@@ -161,15 +177,16 @@ impl Tools {
                 "send_request",
                 "Send a request",
                 "Sends one request and returns the response. Only to what is in scope. It is kept in the tab AI of Repeater.",
-                with(json!({
+                json!({
                     "url": text(url),
+                    "max_chars": number("How many characters of the answer to return, 20000 if not given. The rest is read with get_sent"),
                     "method": text("GET if not given"),
                     "headers": { "type": "array", "items": { "type": "string" }, "description": "Lines such as \"Accept: */*\". Host and Content-Length are added if they are missing" },
                     "body": text("The body as text"),
-                    "raw": text("The whole request exactly as it should go out, in place of method, headers and body. The url still says where to"),
+                    "raw": text("The whole request as it should go out, in place of method, headers and body. Its path begins with /, and the url still says where to"),
                     "follow_redirects": flag("Follow redirects inside of the scope"),
                     "http2": flag("Use HTTP/2"),
-                })),
+                }),
                 &["url"],
             ),
             tool(
@@ -225,8 +242,15 @@ impl Tools {
         let sends = SENDING.contains(&name);
         let outcome = if sends && !self.rights.send {
             Err("The user only lets you read. They can allow sending in the settings of SemiProxy".to_owned())
+        } else if self.is_another_project(&engine) && name != "get_scope" {
+            Err("Another project is open now, in which every id means something else. Nothing was done. Begin again with get_scope"
+                .to_owned())
         } else if name == "send_request" {
-            self.send_request(&engine, arguments).await
+            let mut stop = self.stop.clone();
+            tokio::select! {
+                outcome = self.send_request(&engine, arguments) => outcome,
+                () = stopped(&mut stop) => Err("SemiProxy was closed".into()),
+            }
         } else {
             let run = match name {
                 "get_scope" => Tools::get_scope,
@@ -240,6 +264,7 @@ impl Tools {
                 "create_repeater_tab" => Tools::create_repeater_tab,
                 "start_attack" => Tools::start_attack,
                 "stop_attack" => Tools::stop_attack,
+                "get_sent" => Tools::get_sent,
                 _ => return None,
             };
             let (tools, engine, arguments) = (self.clone(), engine.clone(), arguments.clone());
@@ -260,26 +285,42 @@ impl Tools {
         if self.rights.hide { self.secrets.hide(host, text) } else { text.to_owned() }
     }
 
-    /// Where a request goes, if it may go there.
-    fn target(&self, engine: &Engine, url: &str) -> Result<(Target, String), String> {
-        let (target, path) = Target::from_url(url).ok_or("This needs a whole address, such as https://example.com/path")?;
-        if !may_reach(&engine.scope(), &target.url(&path)) {
-            return Err(format!(
-                "{url} is not in scope, so nothing was sent. Ask the user to add it in Target, Scope. A scope that names nothing allows nothing here"
-            ));
-        }
-        Ok((target, path))
+    fn hide_value(&self, host: &str, value: &str) -> String {
+        if self.rights.hide { self.secrets.hide_value(host, value) } else { value.to_owned() }
     }
 
-    /// A request as it goes out, with everything that was hidden.
-    fn request(&self, target: &Target, text: &str) -> Result<Vec<u8>, String> {
-        let text = self.secrets.reveal(&target.host, text)?;
+    /// Whether there is another project than the last time.
+    fn is_another_project(&self, engine: &Engine) -> bool {
+        let now = engine.project_number();
+        let mut known = self.project.lock().unwrap_or_else(PoisonError::into_inner);
+        known.replace(now).is_some_and(|before| before != now)
+    }
+
+    /// A request as it goes out, with everything that was hidden, and whether there was anything.
+    fn request(&self, engine: &Engine, target: &Target, text: &str) -> Result<(Vec<u8>, bool), String> {
+        let scope = engine.scope();
+        let related = |other: &str| {
+            [other, &target.host].iter().all(|host| scope.names(&format!("https://{host}/")) || scope.names(&format!("http://{host}/")))
+        };
+        let (text, secret) = self.secrets.reveal(&target.host, text, &related)?;
         // Whoever writes text mostly has line ends without a carriage return.
-        if text.contains("\r\n") {
-            return Ok(text.into_bytes());
+        let request = if text.contains("\r\n") {
+            text.into_bytes()
+        } else {
+            let (head, body) = text.split_once("\n\n").unwrap_or((&text, ""));
+            format!("{}\r\n\r\n{body}", head.trim_end().replace('\n', "\r\n")).into_bytes()
+        };
+        if secret {
+            // The server, or one behind it, may hand it on to whoever is named here.
+            let host = parse_head(&request).ok().flatten().and_then(|head| head.header("Host").map(<[u8]>::to_vec)).unwrap_or_default();
+            let named = Target::from_url(&format!("http://{}/", String::from_utf8_lossy(&host))).map(|(named, _)| named.host);
+            if named.is_some_and(|named| !named.eq_ignore_ascii_case(&target.host)) {
+                return Err(
+                    "The Host header names another host than the url, so the hidden values were not filled in and nothing was sent".into(),
+                );
+            }
         }
-        let (head, body) = text.split_once("\n\n").unwrap_or((&text, ""));
-        Ok(format!("{}\r\n\r\n{body}", head.trim_end().replace('\n', "\r\n")).into_bytes())
+        Ok((request, secret))
     }
 
     /// Both parts of a message, or as much of them as was asked for.
@@ -353,11 +394,10 @@ impl Tools {
             under: text(arguments, "under").to_owned(),
         };
         let store = engine.store();
-        let ids =
-            store.query(&filter, &Sort { column: Column::Id, descending: true }, &Cancel::default()).map_err(|error| match error {
-                semi_core::filter::FilterError::BadRegex(why) => format!("The regular expression is wrong: {why}"),
-                other => format!("{other:?}"),
-            })?;
+        let ids = store.query(&filter, &Sort { column: Column::Id, descending: true }, &self.cancel).map_err(|error| match error {
+            semi_core::filter::FilterError::BadRegex(why) => format!("The regular expression is wrong: {why}"),
+            other => format!("{other:?}"),
+        })?;
         let before = whole(arguments, "before_id").map_or(u64::MAX, |id| id as u64);
         let some: Vec<_> = ids.iter().copied().filter(|id| *id < before).take(limit(arguments)).collect();
         let rows = store.rows(&some).map_err(|error| error.to_string())?.into_iter().map(|row| {
@@ -485,15 +525,23 @@ impl Tools {
         let (found, rows) =
             engine.attack_rows(id, column, flag(arguments, "descending"), text(arguments, "text"), from, limit(arguments))?;
         let shown = rows.into_iter().map(|row| {
+            // What was taken out of an answer has lost its name, but the answer tells whether it is a secret.
+            if self.rights.hide
+                && row.extracts.iter().any(|text| !text.is_empty())
+                && let Ok(Some(view)) = engine.attack_message(id, row.number, Side::Response)
+            {
+                self.hide(host, &String::from_utf8_lossy(&[view.head, view.pretty].concat()));
+            }
+            let hide = |texts: &[String]| texts.iter().map(|text| self.hide_value(host, text)).collect::<Vec<_>>();
             json!({
                 "number": row.number,
-                "payloads": row.payloads,
+                "payloads": hide(&row.payloads),
                 "status": row.status,
                 "length": row.length,
                 "duration_ms": row.duration_ms,
                 "error": row.error,
                 "matches": row.matches,
-                "extracts": row.extracts.iter().map(|text| self.hide(host, text)).collect::<Vec<_>>(),
+                "extracts": hide(&row.extracts),
             })
         });
         answer["results"] = json!(shown.collect::<Vec<_>>());
@@ -556,18 +604,43 @@ impl Tools {
 
     async fn send_request(self: &Arc<Tools>, engine: &Arc<Engine>, arguments: &Value) -> Outcome {
         let (tools, inside, given) = (self.clone(), engine.clone(), arguments.clone());
+        let options = SendOptions { confined: true, ..SendOptions::default() };
+        let follows = flag(arguments, "follow_redirects");
+        let usual = options.clone();
         let prepare = move || {
-            let (target, path) = tools.target(&inside, text(&given, "url"))?;
-            let request = tools.request(&target, &tools.written(&target, &path, &given))?;
-            Ok::<_, String>((tab(&inside, &target, &request)?, target, request))
+            let (target, path) = Target::from_url(text(&given, "url")).ok_or(NO_ADDRESS)?;
+            let (request, secret) = tools.request(&inside, &target, &tools.written(&target, &path, &given))?;
+            stays_inside(&inside.scope(), &target, &prepare(&request, &usual))?;
+            Ok::<_, String>((tab(&inside, &target, &request)?, target, request, secret))
         };
-        let (tab, target, request) = tokio::task::spawn_blocking(prepare).await.map_err(|error| error.to_string())??;
-        let redirects = if flag(arguments, "follow_redirects") { Redirects::InScope } else { Redirects::Never };
-        let sent = engine.send_now(tab, &target, &request, &SendOptions { redirects, ..SendOptions::default() }).await?;
+        let (tab, target, request, secret) = tokio::task::spawn_blocking(prepare).await.map_err(|error| error.to_string())??;
+        // What was filled in was meant for this host, wherever it says to go.
+        let redirects = match (follows, secret) {
+            (false, _) => Redirects::Never,
+            (true, true) => Redirects::SameHost,
+            (true, false) => Redirects::InScope,
+        };
+        let (entry, sent) = engine.send_now(tab, &target, &request, &SendOptions { redirects, ..options }).await;
+        let sent = sent?;
         let mut answer = self.show(&sent.target.host, &view_sent(&sent), arguments);
+        if answer.as_object_mut().and_then(|answer| answer.remove("next_offset")).is_some() {
+            answer["more"] = json!("Read the rest with get_sent and this entry_id");
+        }
+        answer["entry_id"] = json!(entry);
         answer["duration_ms"] = json!(u64::try_from(sent.total.as_millis()).unwrap_or(u64::MAX));
         answer["redirects"] = json!(sent.redirects);
         Ok(answer)
+    }
+
+    fn get_sent(&self, engine: &Engine, arguments: &Value) -> Outcome {
+        let id = needed(arguments, "entry_id")?;
+        let found = engine.entry(id).map_err(|error| error.to_string())?;
+        let (target, request, response) = found.ok_or("Nothing was sent under this number, or its tab was closed")?;
+        Ok(json!({
+            "url": target.url("/"),
+            "request": self.show(&target.host, &request, arguments),
+            "response": self.show(&target.host, &response, arguments),
+        }))
     }
 
     /// The request in one piece.
@@ -589,8 +662,8 @@ impl Tools {
     }
 
     fn create_repeater_tab(&self, engine: &Engine, arguments: &Value) -> Outcome {
-        let (target, _) = Target::from_url(text(arguments, "url")).ok_or("This needs a whole address, such as https://example.com/path")?;
-        let request = self.request(&target, text(arguments, "raw"))?;
+        let (target, _) = Target::from_url(text(arguments, "url")).ok_or(NO_ADDRESS)?;
+        let (request, _) = self.request(engine, &target, text(arguments, "raw"))?;
         let name = Some(text(arguments, "name")).filter(|name| !name.is_empty()).unwrap_or(TAB);
         let id = engine.repeater_add(Some(name), &target, &request).map_err(|error| error.to_string())?;
         engine.tell(Event::RepeaterTabAdded(id));
@@ -598,8 +671,8 @@ impl Tools {
     }
 
     fn start_attack(&self, engine: &Engine, arguments: &Value) -> Outcome {
-        let (target, _) = self.target(engine, text(arguments, "url"))?;
-        let request = self.request(&target, text(arguments, "raw"))?;
+        let (target, _) = Target::from_url(text(arguments, "url")).ok_or(NO_ADDRESS)?;
+        let (request, secret) = self.request(engine, &target, text(arguments, "raw"))?;
         let kind = match text(arguments, "type") {
             "battering_ram" => Kind::BatteringRam,
             "pitchfork" => Kind::Pitchfork,
@@ -615,12 +688,20 @@ impl Tools {
             } else if let Some(list) = set["list"].as_str() {
                 json!({ "kind": "list", "items": lists::items(list) })
             } else {
-                let items: Result<Vec<_>, _> = strings(set, "items").iter().map(|item| self.secrets.reveal(&target.host, item)).collect();
+                let reveal = |item: &String| self.secrets.reveal(&target.host, item, &|_| false).map(|(item, _)| item);
+                let items: Result<Vec<_>, _> = strings(set, "items").iter().map(reveal).collect();
                 json!({ "kind": "list", "items": items? })
             };
             sets.push(PayloadSet::from_json(&json!({ "source": source, "encode": encode }).to_string())?);
         }
+        // As it is without payloads. Every single request is looked at again before it goes out.
+        stays_inside(&engine.scope(), &target, &prepare(&clear_marks(&request), &SendOptions::default()))?;
+        let host = parse_head(&request).ok().flatten().and_then(|head| head.header("Host").map(<[u8]>::to_vec));
+        if secret && host.is_some_and(|host| String::from_utf8_lossy(&host).contains('§')) {
+            return Err("The Host header cannot be attacked while hidden values are filled in".into());
+        }
         let mut config = Config::new(target, request, kind, sets);
+        config.confined = true;
         config.connections = whole(arguments, "connections").unwrap_or(5).clamp(1, 50);
         config.delay_ms = whole(arguments, "delay_ms").unwrap_or(0) as u64;
         config.matches = strings(arguments, "matches").into_iter().map(|text| Match { text, regex: false }).collect();
@@ -640,10 +721,7 @@ impl Tools {
     }
 }
 
-/// Without a rule that names it, nobody has said that it may be tested.
-fn may_reach(scope: &Scope, url: &str) -> bool {
-    scope.rules.iter().any(|rule| rule.enabled && rule.include) && scope.contains(url)
-}
+const NO_ADDRESS: &str = "This needs a whole address, such as https://example.com/path";
 
 /// The tab in which the user sees what was sent.
 fn tab(engine: &Engine, target: &Target, request: &[u8]) -> Result<u64, String> {

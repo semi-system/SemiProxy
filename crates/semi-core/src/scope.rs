@@ -6,6 +6,8 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
+use crate::codec::{Codec, decode};
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScopeRule {
     pub enabled: bool,
@@ -48,6 +50,34 @@ fn parse(text: &str) -> Option<Address> {
         _ => (authority, None),
     };
     (!host.is_empty()).then(|| Address { scheme, host: host.to_ascii_lowercase(), port, path: path.to_owned() })
+}
+
+/// An address as a server may understand it in the end: without what is encoded for no reason, `..`, or slashes that say nothing.
+fn canonical(address: &str) -> String {
+    let start = address.find("://").map_or(0, |at| at + 3);
+    let start = address[start..].find('/').map_or(address.len(), |at| start + at);
+    let (host, rest) = address.split_at(start);
+    let mut path = rest.split(['?', '#']).next().unwrap_or_default().to_owned();
+    // Some decode more than once.
+    for _ in 0..4 {
+        let decoded = String::from_utf8_lossy(&decode(Codec::Url, path.replace('+', "%2b").as_bytes()).unwrap_or_default()).into_owned();
+        if decoded == path {
+            break;
+        }
+        path = decoded;
+    }
+    let path = path.replace('\\', "/");
+    let mut parts: Vec<&str> = Vec::new();
+    for part in path.split('/') {
+        // What is behind a semicolon is no name to some servers.
+        match part.split(';').next().unwrap_or_default() {
+            "" | "." => {}
+            ".." => drop(parts.pop()),
+            name => parts.push(name),
+        }
+    }
+    let end = if path.ends_with('/') && !parts.is_empty() { "/" } else { "" };
+    format!("{host}/{}{end}", parts.join("/"))
 }
 
 fn usual_port(scheme: &str) -> u16 {
@@ -106,6 +136,11 @@ impl Scope {
         }
         let includes = rules.clone().any(|rule| rule.include);
         !includes || rules.any(|rule| rule.include && rule.matches(url, address.as_ref()))
+    }
+
+    /// Whether a rule names this address, however it is written. Without any rule nobody has said that it may be used.
+    pub fn names(&self, address: &str) -> bool {
+        self.rules.iter().any(|rule| rule.enabled && rule.include) && self.contains(address) && self.contains(&canonical(address))
     }
 
     /// The places of rules that can never match, and why.
