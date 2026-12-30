@@ -235,12 +235,18 @@ impl Store {
         Ok(found)
     }
 
-    pub fn matches(&self, id: u64, filter: &Filter) -> Result<bool, FilterError> {
+    /// Those of the given rows that the filter lets through, in the same order.
+    pub fn matching(&self, ids: &[u64], filter: &Filter) -> Result<Vec<u64>, FilterError> {
         let matcher = Matcher::new(filter)?;
-        // For itself as well: a large body takes its time.
         let connection = connect_reader(&self.path())?;
         let mut statement = connection.prepare(&format!("SELECT {COLUMNS} FROM exchange WHERE id = ?1"))?;
-        let accepted = statement.query_row([id.cast_signed()], |row| Ok(matcher.accepts(&connection, row))).optional()?;
-        accepted.unwrap_or(Ok(false))
+        let mut found = Vec::new();
+        for &id in ids {
+            let accepted = statement.query_row([id.cast_signed()], |row| Ok(matcher.accepts(&connection, row))).optional()?;
+            if accepted.unwrap_or(Ok(false))? {
+                found.push(id);
+            }
+        }
+        Ok(found)
     }
 }

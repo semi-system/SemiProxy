@@ -1,6 +1,7 @@
 //! Everything that SemiProxy does, without a window. The interface only shows it.
 
 pub mod ca;
+pub mod engine;
 pub mod filter;
 pub mod proxy;
 pub mod sample;

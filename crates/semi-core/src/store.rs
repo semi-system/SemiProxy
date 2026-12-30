@@ -18,7 +18,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
 
 const APPLICATION_ID: u32 = 0x536d_5078;
 const VERSION: u32 = 1;
-const DEFAULT_BODY_LIMIT: u64 = 100 << 20;
+pub const DEFAULT_BODY_LIMIT: u64 = 100 << 20;
 /// How much may wait to be written, in KiB. The proxy slows down then, and does not fill the memory.
 const MAX_WAITING: u32 = 64 * 1024;
 const MAX_BATCH: usize = 1000;
@@ -349,7 +349,8 @@ impl Store {
     }
 
     pub fn message(&self, id: u64, side: Side) -> Result<Message, StoreError> {
-        message(&locked(&self.shared.place).reader, id, side)
+        // For itself, because a large one takes its time and others want to read as well.
+        message(&connect_reader(&self.path())?, id, side)
     }
 
     pub fn setting(&self, key: &str) -> Option<String> {

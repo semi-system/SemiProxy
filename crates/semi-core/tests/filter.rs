@@ -74,7 +74,7 @@ fn text(text: &str) -> Filter {
 fn found(store: &Store, filter: &Filter) -> Vec<u64> {
     let ids = store.query(filter, &Sort::default(), &Cancel::default()).unwrap();
     for id in 1..=4 {
-        assert_eq!(store.matches(id, filter).unwrap(), ids.contains(&id), "{filter:?} and {id}");
+        assert_eq!(!store.matching(&[id], filter).unwrap().is_empty(), ids.contains(&id), "{filter:?} and {id}");
     }
     ids
 }

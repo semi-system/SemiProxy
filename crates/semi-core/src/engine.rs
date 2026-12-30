@@ -1,0 +1,584 @@
+//! Puts everything together for the interface. Nothing here makes the interface wait for the network, and results come as events.
+
+use std::collections::BTreeSet;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use semi_http::{Problem, decode_body, parse_head, pretty_body};
+use tokio::runtime::{Handle, Runtime};
+
+use crate::ca::CertAuthority;
+use crate::filter::{Cancel, Column, Filter, FilterError, Sort};
+use crate::proxy::{ListenResult, Proxy, ProxyConfig};
+use crate::store::{Change, DEFAULT_BODY_LIMIT, Row, Side, State, Store, StoreError};
+
+/// The interface is not woken more often than it can draw something new.
+const WAKE_EVERY: Duration = Duration::from_millis(33);
+/// In an order that is not the one of arrival, everything is sorted again for new rows, but not more often.
+const SORT_EVERY: Duration = Duration::from_secs(1);
+/// How much a compressed body may become to be shown.
+const SHOWN: usize = 64 << 20;
+const STOP_WITHIN: Duration = Duration::from_secs(4);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Event {
+    /// Rows were added to the view or taken from it, or are in another order.
+    ViewChanged {
+        count: u64,
+    },
+    /// This row shows something else now.
+    RowChanged(u64),
+    Listening(Vec<ListenResult>),
+    /// Not everything can be written any more.
+    StoreProblem(String),
+    FilterFailed(String),
+    MessageReady {
+        request: u64,
+        side: Side,
+        view: MessageView,
+    },
+    ProjectOpened {
+        request: u64,
+        path: PathBuf,
+        temporary: bool,
+    },
+    Failed {
+        request: u64,
+        text: String,
+    },
+}
+
+/// A message in all the ways it is shown.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MessageView {
+    pub head: Vec<u8>,
+    /// As it was sent.
+    pub body: Vec<u8>,
+    /// Not compressed, and with one value in a line if it is JSON.
+    pub pretty: Vec<u8>,
+    /// Why something is missing, or empty.
+    pub note: String,
+}
+
+pub struct Engine {
+    shared: Arc<Shared>,
+    runtime: Option<Runtime>,
+    viewer: Option<JoinHandle<()>>,
+}
+
+struct Shared {
+    folder: PathBuf,
+    ca: Arc<CertAuthority>,
+    handle: Handle,
+    project: Mutex<Project>,
+    /// Whoever holds it is the only one to start or stop the proxy.
+    proxy: tokio::sync::Mutex<Option<Proxy>>,
+    config: Mutex<ProxyConfig>,
+    body_limit: AtomicU64,
+    events: Arc<Events>,
+    view: Arc<View>,
+    work: mpsc::Sender<Work>,
+    requests: AtomicU64,
+}
+
+struct Project {
+    /// Tells it from those that were open before, which may still have something to say.
+    number: u64,
+    store: Arc<Store>,
+}
+
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Engine {
+    /// Begins with a temporary project. `wake` is called from other threads when there are events.
+    pub fn start(folder: &Path, wake: Arc<dyn Fn() + Send + Sync>) -> Result<Engine, String> {
+        let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(|error| error.to_string())?;
+        let ca = CertAuthority::load_or_create(folder).map_err(|error| error.to_string())?;
+        let store = Arc::new(Store::create_temp(&folder.join("temporary")).map_err(|error| error.to_string())?);
+        let events = Arc::new(Events { wake, handle: runtime.handle().clone(), waiting: Mutex::default() });
+        let view = Arc::new(View::default());
+        let (work, queue) = mpsc::channel();
+        let shared = Arc::new(Shared {
+            folder: folder.to_owned(),
+            ca: Arc::new(ca),
+            handle: runtime.handle().clone(),
+            project: Mutex::new(Project { number: 0, store: store.clone() }),
+            proxy: tokio::sync::Mutex::new(None),
+            config: Mutex::default(),
+            body_limit: AtomicU64::new(DEFAULT_BODY_LIMIT),
+            events: events.clone(),
+            view: view.clone(),
+            work,
+            requests: AtomicU64::new(1),
+        });
+        shared.watch(&store, 0);
+        let mut viewer = Viewer {
+            events,
+            view,
+            project: 0,
+            store,
+            filter: Filter::default(),
+            sort: Sort::default(),
+            cancel: Cancel::default(),
+            sort_at: None,
+        };
+        let viewer =
+            std::thread::Builder::new().name("view".into()).spawn(move || viewer.run(&queue)).map_err(|error| error.to_string())?;
+        Ok(Engine { shared, runtime: Some(runtime), viewer: Some(viewer) })
+    }
+
+    /// Everything that has happened since the last time.
+    pub fn poll(&self) -> Vec<Event> {
+        self.shared.events.take()
+    }
+
+    pub fn store(&self) -> Arc<Store> {
+        locked(&self.shared.project).store.clone()
+    }
+
+    /// Listens there from now on, and nowhere else.
+    pub fn listen(&self, addresses: Vec<SocketAddr>) {
+        locked(&self.shared.config).listen = addresses;
+        let shared = self.shared.clone();
+        self.shared.handle.spawn(async move { shared.restart_proxy().await });
+    }
+
+    pub fn set_passthrough(&self, hosts: Vec<String>) {
+        locked(&self.shared.config).passthrough.clone_from(&hosts);
+        let shared = self.shared.clone();
+        self.shared.handle.spawn(async move {
+            if let Some(proxy) = &*shared.proxy.lock().await {
+                proxy.set_passthrough(hosts);
+            }
+        });
+    }
+
+    pub fn set_body_limit(&self, bytes: u64) {
+        self.shared.body_limit.store(bytes, Ordering::Relaxed);
+        self.store().set_body_limit(bytes);
+    }
+
+    pub fn set_view(&self, filter: Filter, sort: Sort) {
+        let cancel = self.shared.view.next_search();
+        let _ = self.shared.work.send(Work::View(filter, sort, cancel));
+    }
+
+    /// Some rows of the current view.
+    pub fn page(&self, from: u64, count: u32) -> Vec<Row> {
+        let ids: Vec<_> = {
+            let ids = locked(&self.shared.view.ids);
+            let from = usize::try_from(from).unwrap_or(usize::MAX).min(ids.len());
+            ids[from..ids.len().min(from.saturating_add(count as usize))].to_vec()
+        };
+        self.store().rows(&ids).unwrap_or_default()
+    }
+
+    /// The place of a row in the current view.
+    pub fn position(&self, id: u64) -> Option<u64> {
+        locked(&self.shared.view.ids).iter().position(|&other| other == id).map(|at| at as u64)
+    }
+
+    /// Brings a message with [`Event::MessageReady`]. Returns the number of the request.
+    pub fn load_message(&self, id: u64, side: Side) -> u64 {
+        let store = self.store();
+        self.in_background(move |shared, request| {
+            let view = view_message(&store, id, side).map_err(|error| error.to_string())?;
+            shared.events.push(Event::MessageReady { request, side, view });
+            Ok(())
+        })
+    }
+
+    pub fn annotate(&self, id: u64, notes: &str, color: u8) {
+        self.store().annotate(id, notes, color);
+    }
+
+    pub fn new_project(&self) -> u64 {
+        self.change_project(Store::create_temp)
+    }
+
+    pub fn open_project(&self, path: &Path) -> u64 {
+        let path = path.to_owned();
+        self.change_project(move |_| Store::open(&path))
+    }
+
+    /// Opens one of the `leftovers`. It stays temporary.
+    pub fn recover(&self, path: &Path) -> u64 {
+        let path = path.to_owned();
+        self.change_project(move |_| Store::recover(&path))
+    }
+
+    pub fn save_as(&self, path: &Path) -> u64 {
+        let (store, path) = (self.store(), path.to_owned());
+        self.in_background(move |shared, request| {
+            store.save_as(&path).map_err(|error| error.to_string())?;
+            shared.events.push(Event::ProjectOpened { request, path, temporary: false });
+            Ok(())
+        })
+    }
+
+    /// Temporary projects that a crash has left.
+    pub fn leftovers(&self) -> Vec<PathBuf> {
+        Store::leftovers(&self.shared.folder.join("temporary"))
+    }
+
+    /// As PEM or as DER, by the end of the name. Never with the key.
+    pub fn export_certificate(&self, path: &Path) -> std::io::Result<()> {
+        let pem = path.extension().is_some_and(|end| end.eq_ignore_ascii_case("pem"));
+        std::fs::write(path, if pem { self.shared.ca.certificate_pem() } else { self.shared.ca.certificate_der() })
+    }
+
+    /// Ends all connections and writes what is left.
+    pub fn stop(self) {
+        drop(self);
+    }
+
+    fn change_project(&self, open: impl FnOnce(&Path) -> Result<Store, StoreError> + Send + 'static) -> u64 {
+        self.in_background(move |shared, request| {
+            // Before anything is closed: if this fails, everything stays as it is.
+            let store = Arc::new(open(&shared.folder.join("temporary")).map_err(|error| error.to_string())?);
+            store.set_body_limit(shared.body_limit.load(Ordering::Relaxed));
+            let (path, temporary) = (store.path(), store.is_temporary());
+            let old = {
+                let mut project = locked(&shared.project);
+                let number = project.number + 1;
+                let old = std::mem::replace(&mut *project, Project { number, store: store.clone() });
+                shared.view.next_search();
+                locked(&shared.view.ids).clear();
+                let _ = shared.work.send(Work::Project(number, store.clone()));
+                shared.watch(&store, number);
+                old
+            };
+            shared.events.push(Event::ProjectOpened { request, path, temporary });
+            shared.handle.block_on(shared.restart_proxy());
+            // Now nobody writes to it any more, and it closes here instead of in the interface.
+            drop(old);
+            Ok(())
+        })
+    }
+
+    /// Does something that takes time, and tells if it fails. Returns the number of the request.
+    fn in_background(&self, work: impl FnOnce(&Shared, u64) -> Result<(), String> + Send + 'static) -> u64 {
+        let request = self.shared.requests.fetch_add(1, Ordering::Relaxed);
+        let shared = self.shared.clone();
+        self.shared.handle.spawn_blocking(move || {
+            if let Err(text) = work(&shared, request) {
+                shared.events.push(Event::Failed { request, text });
+            }
+        });
+        request
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        let Some(runtime) = self.runtime.take() else { return };
+        self.shared.view.next_search();
+        runtime.block_on(async {
+            let stop = async {
+                if let Some(proxy) = self.shared.proxy.lock().await.take() {
+                    proxy.stop().await;
+                }
+            };
+            let _ = tokio::time::timeout(STOP_WITHIN, stop).await;
+        });
+        let _ = self.shared.work.send(Work::Stop);
+        if let Some(viewer) = self.viewer.take() {
+            let _ = viewer.join();
+        }
+        runtime.shutdown_timeout(Duration::from_secs(1));
+        // With `shared` the last one who knows the store goes, and closing it writes everything.
+    }
+}
+
+impl Shared {
+    async fn restart_proxy(&self) {
+        let mut proxy = self.proxy.lock().await;
+        if let Some(old) = proxy.take() {
+            old.stop().await;
+        }
+        let config = locked(&self.config).clone();
+        if config.listen.is_empty() {
+            return;
+        }
+        let store = locked(&self.project).store.clone();
+        let (started, results) = Proxy::start(config, store, self.ca.clone()).await;
+        // A port that the system has chosen stays the same for the next project.
+        let mut config = locked(&self.config);
+        for (address, result) in config.listen.iter_mut().zip(&results) {
+            if let Ok(bound) = result.bound {
+                *address = bound;
+            }
+        }
+        drop(config);
+        *proxy = Some(started);
+        self.events.push(Event::Listening(results));
+    }
+
+    fn watch(&self, store: &Store, number: u64) {
+        let (events, work) = (self.events.clone(), self.work.clone());
+        store.observe(move |change| match change {
+            Change::Rows(ids) => drop(work.send(Work::Rows(number, ids))),
+            Change::Problem(text) => events.push(Event::StoreProblem(text)),
+        });
+    }
+}
+
+fn view_message(store: &Store, id: u64, side: Side) -> Result<MessageView, StoreError> {
+    let message = store.message(id, side)?;
+    let row = store.rows(&[id])?.pop();
+    let encoding = parse_head(&message.head).ok().flatten().and_then(|head| head.header("Content-Encoding").map(<[u8]>::to_vec));
+    let decoded = decode_body(encoding.as_deref(), &message.body, SHOWN);
+
+    let mut notes = Vec::new();
+    if message.cut {
+        notes.push(format!("Only the first {} are kept", amount(message.body.len())));
+    }
+    match decoded.problem {
+        // Of a part nothing else can be expected.
+        Some(Problem::Corrupt) if !message.cut => notes.push("The compressed body is damaged".into()),
+        Some(Problem::TooLarge) => notes.push(format!("Only the first {} are shown", amount(SHOWN))),
+        Some(Problem::UnknownEncoding(name)) => notes.push(format!("Compressed with {name}, which SemiProxy cannot open")),
+        _ => {}
+    }
+    if let Some(error) = row.filter(|row| side == Side::Response && row.state != State::Done).and_then(|row| row.error) {
+        notes.push(error);
+    }
+    Ok(MessageView { head: message.head, pretty: pretty_body(&decoded.bytes), body: message.body, note: notes.join(". ") })
+}
+
+fn amount(bytes: usize) -> String {
+    match bytes {
+        0..1024 => format!("{bytes} bytes"),
+        1024..1_048_576 => format!("{} KB", bytes / 1024),
+        _ => format!("{} MB", bytes / 1_048_576),
+    }
+}
+
+/// What the interface has not fetched yet.
+struct Events {
+    wake: Arc<dyn Fn() + Send + Sync>,
+    handle: Handle,
+    waiting: Mutex<Waiting>,
+}
+
+#[derive(Default)]
+struct Waiting {
+    events: Vec<Event>,
+    rows: BTreeSet<u64>,
+    count: Option<u64>,
+    /// It was woken, and has not come yet.
+    woken: bool,
+    /// It will be woken in a moment.
+    timer: bool,
+    last: Option<Instant>,
+}
+
+impl Events {
+    fn push(self: &Arc<Self>, event: Event) {
+        self.add(|waiting| waiting.events.push(event));
+    }
+
+    fn add(self: &Arc<Self>, change: impl FnOnce(&mut Waiting)) {
+        let mut waiting = locked(&self.waiting);
+        change(&mut waiting);
+        if waiting.woken || waiting.timer {
+            return;
+        }
+        let rest = waiting.last.map_or(Duration::ZERO, |last| WAKE_EVERY.saturating_sub(last.elapsed()));
+        if rest.is_zero() {
+            waiting.woken = true;
+            waiting.last = Some(Instant::now());
+            drop(waiting);
+            (self.wake)();
+        } else {
+            waiting.timer = true;
+            let events = self.clone();
+            self.handle.spawn(async move {
+                tokio::time::sleep(rest).await;
+                {
+                    let mut waiting = locked(&events.waiting);
+                    waiting.timer = false;
+                    waiting.woken = true;
+                    waiting.last = Some(Instant::now());
+                }
+                (events.wake)();
+            });
+        }
+    }
+
+    fn take(&self) -> Vec<Event> {
+        let mut waiting = locked(&self.waiting);
+        waiting.woken = false;
+        let mut events = std::mem::take(&mut waiting.events);
+        events.extend(waiting.count.take().map(|count| Event::ViewChanged { count }));
+        events.extend(std::mem::take(&mut waiting.rows).into_iter().map(Event::RowChanged));
+        events
+    }
+}
+
+/// The rows that are shown, as the interface sees them.
+#[derive(Default)]
+struct View {
+    ids: Mutex<Vec<u64>>,
+    search: Mutex<Cancel>,
+}
+
+impl View {
+    /// Whatever is being searched is not wanted any more.
+    fn next_search(&self) -> Cancel {
+        let mut search = locked(&self.search);
+        search.cancel();
+        *search = Cancel::default();
+        search.clone()
+    }
+}
+
+enum Work {
+    View(Filter, Sort, Cancel),
+    /// The project they belong to, and rows that are new or different.
+    Rows(u64, Vec<u64>),
+    Project(u64, Arc<Store>),
+    Stop,
+}
+
+/// Keeps the view as the filter wants it, on a thread of its own.
+struct Viewer {
+    events: Arc<Events>,
+    view: Arc<View>,
+    project: u64,
+    store: Arc<Store>,
+    filter: Filter,
+    sort: Sort,
+    cancel: Cancel,
+    /// When everything has to be sorted again.
+    sort_at: Option<Instant>,
+}
+
+impl Viewer {
+    fn run(&mut self, queue: &mpsc::Receiver<Work>) {
+        let mut next = None;
+        loop {
+            let work = match (next.take(), self.sort_at) {
+                (Some(work), _) => work,
+                (None, None) => match queue.recv() {
+                    Ok(work) => work,
+                    Err(_) => return,
+                },
+                (None, Some(at)) => match queue.recv_timeout(at.saturating_duration_since(Instant::now())) {
+                    Ok(work) => work,
+                    Err(RecvTimeoutError::Timeout) => {
+                        self.search();
+                        continue;
+                    }
+                    Err(RecvTimeoutError::Disconnected) => return,
+                },
+            };
+            match work {
+                Work::View(filter, sort, cancel) => {
+                    let before = (std::mem::replace(&mut self.filter, filter), std::mem::replace(&mut self.sort, sort));
+                    self.cancel = cancel;
+                    if !self.search() {
+                        (self.filter, self.sort) = before;
+                    }
+                }
+                Work::Rows(project, mut ids) => {
+                    // Everything that has piled up at once.
+                    while let Ok(more) = queue.try_recv() {
+                        match more {
+                            Work::Rows(other, more) if other == project => ids.extend(more),
+                            other => {
+                                next = Some(other);
+                                break;
+                            }
+                        }
+                    }
+                    if project == self.project {
+                        self.update(ids);
+                    }
+                }
+                Work::Project(number, store) => {
+                    self.project = number;
+                    self.store = store;
+                    self.cancel = Cancel::default();
+                    self.search();
+                }
+                Work::Stop => return,
+            }
+        }
+    }
+
+    /// Looks through everything. Tells whether the filter can be used at all.
+    fn search(&mut self) -> bool {
+        self.sort_at = None;
+        match self.store.query(&self.filter, &self.sort, &self.cancel) {
+            Ok(ids) => {
+                let count = ids.len() as u64;
+                *locked(&self.view.ids) = ids;
+                self.events.add(|waiting| waiting.count = Some(count));
+                true
+            }
+            // Another search is already waiting.
+            Err(FilterError::Cancelled) => true,
+            Err(FilterError::BadRegex(text)) => {
+                self.events.push(Event::FilterFailed(text));
+                false
+            }
+            Err(FilterError::Store(error)) => {
+                self.events.push(Event::FilterFailed(error.to_string()));
+                false
+            }
+        }
+    }
+
+    fn update(&mut self, mut changed: Vec<u64>) {
+        changed.sort_unstable();
+        changed.dedup();
+        if self.sort.column != Column::Id {
+            // Soon, but together with those that come until then.
+            self.sort_at.get_or_insert(Instant::now() + SORT_EVERY);
+            self.events.add(|waiting| waiting.rows.extend(changed));
+            return;
+        }
+        let accepted = if self.filter == Filter::default() {
+            changed.clone()
+        } else {
+            match self.store.matching(&changed, &self.filter) {
+                Ok(accepted) => accepted,
+                Err(_) => return,
+            }
+        };
+        let descending = self.sort.descending;
+        let mut ids = locked(&self.view.ids);
+        let find = |ids: &[u64], id: u64| if descending { ids.binary_search_by(|other| id.cmp(other)) } else { ids.binary_search(&id) };
+        let before = ids.len();
+        let mut moved = false;
+        for &id in &changed {
+            match (find(&ids, id), accepted.binary_search(&id).is_ok()) {
+                (Err(at), true) => {
+                    ids.insert(at, id);
+                    moved = true;
+                }
+                (Ok(at), false) => {
+                    ids.remove(at);
+                    moved = true;
+                }
+                _ => {}
+            }
+        }
+        let count = ids.len();
+        drop(ids);
+        self.events.add(|waiting| {
+            if moved || count != before {
+                waiting.count = Some(count as u64);
+            }
+            waiting.rows.extend(accepted);
+        });
+    }
+}
