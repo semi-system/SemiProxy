@@ -235,3 +235,20 @@ async fn a_certificate_that_is_not_trusted_is_told() {
     expect(&mut visit(&setup, "localhost", server.port()).await, REQUEST, OK).await;
     assert!(setup.row_when(1, State::Done).await.verify_error.is_some());
 }
+
+#[tokio::test]
+async fn a_spare_connection_is_no_failure() {
+    let setup = Setup::new().await;
+    let server = TestServer::tls(Script::Reply(OK.to_vec()), TlsOptions::default()).await;
+    let target = format!("localhost:{}", server.port());
+    // It begins, and is dropped as soon as another one works.
+    let mut spare = connect(&setup, &target).await;
+    spare.write_all(&[22, 3, 1]).await.unwrap();
+    let mut client = visit(&setup, "localhost", server.port()).await;
+    drop(spare);
+    expect(&mut client, REQUEST, OK).await;
+    tokio::time::sleep(Duration::from_millis(1300)).await;
+    setup.store.flush().await;
+    assert_eq!(setup.store.count(), 1);
+    assert_eq!(setup.row(1).await.unwrap().method, "GET");
+}

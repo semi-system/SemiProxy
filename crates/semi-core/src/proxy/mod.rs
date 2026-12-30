@@ -7,10 +7,12 @@ pub mod intercept;
 mod tunnel;
 pub mod upstream;
 
+use std::collections::HashMap;
 use std::io;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpListener;
@@ -85,9 +87,29 @@ pub(crate) struct Context {
     passthrough: RwLock<Vec<String>>,
     http2: AtomicBool,
     upstream: RwLock<Route>,
+    /// When a client has last begun TLS with a host, and all went well.
+    welcomed: Mutex<HashMap<String, Instant>>,
 }
 
+/// A browser may open a second connection and drop it when the first one works. After this long it was not meant like that.
+const SPARE: Duration = Duration::from_secs(1);
+
 impl Context {
+    fn welcome(&self, host: &str) {
+        let mut welcomed = self.welcomed.lock().unwrap_or_else(PoisonError::into_inner);
+        if welcomed.len() > 10_000 {
+            welcomed.clear();
+        }
+        welcomed.insert(host.to_owned(), Instant::now());
+    }
+
+    /// Whether others get on with this host, shortly before or after a connection was dropped without a word.
+    async fn was_spare(&self, host: &str) -> bool {
+        tokio::time::sleep(SPARE).await;
+        let welcomed = self.welcomed.lock().unwrap_or_else(PoisonError::into_inner);
+        welcomed.get(host).is_some_and(|last| last.elapsed() < Duration::from_secs(10))
+    }
+
     fn route(&self) -> Route {
         self.upstream.read().unwrap_or_else(PoisonError::into_inner).clone()
     }
@@ -139,6 +161,7 @@ impl Proxy {
             passthrough: RwLock::new(config.passthrough),
             http2: AtomicBool::new(config.http2),
             upstream: RwLock::new(config.upstream),
+            welcomed: Mutex::default(),
         });
         let mut proxy = Proxy { context, listeners: Vec::new(), retired: Vec::new() };
         let results = proxy.listen(config.listen).await;

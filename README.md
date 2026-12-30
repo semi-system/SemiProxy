@@ -1,6 +1,6 @@
 # SemiProxy
 
-A native desktop tool to intercept, inspect and replay HTTP traffic when testing the security of web applications. For Windows and Linux, without artificial limits. Work in progress.
+A native desktop tool to intercept, inspect and replay HTTP traffic when testing the security of web applications. For Windows and Linux, without artificial limits.
 
 ![HTTP history](docs/pictures/history.png)
 
@@ -8,18 +8,35 @@ Only use it on systems that are yours or that you are allowed to test.
 
 ## What works
 
-- A proxy for HTTP/1.1 and HTTPS, from TLS 1.0 on. Every byte of a message is kept as it was sent.
+- A proxy for HTTP/1.1, HTTP/2 and HTTPS, from TLS 1.0 on. With HTTP/1.1 every byte of a message is kept as it was sent.
 - **Open browser** starts the Edge, Chrome, Chromium or Brave that you have, with a profile of its own that goes through the proxy. Nothing has to be installed or set up.
 - A history that stays fast with a hundred thousand requests: words or regular expressions, also inside compressed bodies, by status and kind, with notes and colours.
 - **Intercept** holds requests, and responses if you like, until you have looked at them, changed them, or dropped them. The history keeps both versions.
 - **Repeater** sends a request again exactly as you have written it, however wrong it is, and remembers everything that was sent.
 - **Intruder** sends many versions of a request: Sniper, Battering ram, Pitchfork and Cluster bomb, with lists, files, numbers and brute force. There is no speed limit; tens of thousands of requests per second are possible.
-- A scope, so that only what you work on is shown and held.
+- **Target** shows the hosts and folders you have seen as a tree, and has the scope, so that only what you work on is shown and held.
+- **WebSockets history** shows what was said in both directions, also if it was compressed.
+- **Match and replace** changes headers, first lines and bodies on their way.
+- **Decoder** and **Comparer**, for any message or a part of it.
+- An upstream proxy, HTTP or SOCKS5, if your servers are behind one.
 - Projects in a single file, and what a crash has left can be recovered.
 
 ## Installing
 
-Take the archive for your system from the newest run of the `build` workflow, unpack it, and start `semiproxy`.
+From the [releases](https://github.com/semi-system/SemiProxy/releases):
+
+| System | To install | Without installing |
+|---|---|---|
+| Windows 10 21H2 or later, 64-bit | `…-windows-x64-setup.exe` | `…-windows-x64.zip` |
+| Linux with glibc 2.35 or later, 64-bit | `…-linux-x64.deb`, with `sudo apt install ./<file>` | `…-linux-x64.tar.gz` |
+
+The files are not signed, so Windows may ask whether you trust them. Removing SemiProxy leaves your projects, settings and certificate where they are.
+
+## If you know Burp Suite
+
+Tabs, menus and shortcuts are where you expect them: Ctrl+R sends to Repeater, Ctrl+I to Intruder, Ctrl+F forwards, Ctrl+T turns Intercept on and off, Ctrl+Shift and a letter goes to a tab. To send a request with HTTP/2 or HTTP/1.1, write that in its first line.
+
+Not there: a scanner, extensions, Collaborator, and changing WebSocket messages.
 
 ## The certificate
 
@@ -32,7 +49,7 @@ SemiProxy makes a certificate authority of its own when it starts for the first 
 
 ## Licence
 
-[Apache License 2.0](LICENSE). SemiProxy comes with Qt (LGPL 3), Scintilla, OpenSSL and the fonts Inter and JetBrains Mono, each under its own licence.
+[Apache License 2.0](LICENSE). SemiProxy comes with Qt (LGPL 3), Scintilla, OpenSSL, the fonts Inter and JetBrains Mono and libraries in Rust, each under its own licence. The folder `licenses` of every package has all of them.
 
 ## Building
 

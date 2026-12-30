@@ -26,3 +26,21 @@ On an i7-10700 with 32 GB, in WSL, on 2026-12-30:
 ## Tried by hand
 
 2026-12-30, Windows 10 21H2, Edge: opened a browser with the arguments of SemiProxy and visited <https://example.com>. The page came without a warning about its certificate, and 19 requests were in the history, with those that Edge makes by itself.
+
+2026-12-30, Windows 10 21H2, Edge without a window, through the proxy to real servers:
+
+| What | Result |
+|---|---|
+| <https://cloudflare.com/cdn-cgi/trace> | The server says `http=http/2` |
+| A download of 99 MB | Complete, in 5.3 s |
+| An upload of 10 MB | 200, in 2.2 s |
+| `wss://echo.websocket.org` | All messages came back, and are in the WebSockets history, also the compressed one |
+| A video, played from its middle | Plays; the parts that the browser did not want any more are marked as such |
+
+SemiProxy never used more than 111 MB of memory for this.
+
+The installers are installed, started and removed by CI on both systems.
+
+## Releasing
+
+Set the version in `CMakeLists.txt`, write [release-notes.md](release-notes.md), and push a tag such as `v0.1.0`. CI tests it, packs it and makes the release.

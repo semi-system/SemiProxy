@@ -87,7 +87,8 @@ async fn run(context: Arc<Context>, mut client: Connection, head: Head) {
                     http2::serve(client.stream, handle).await;
                 }
                 Ok((client, _)) => serve(context, client, Via::Tunnel(place), server.filter(|server| server.session.is_none())).await,
-                Err(why) => Record::begin(&context.store, &place, &head).await.end(State::Failed, Some(why)).await,
+                Err(Refused { silent: true, .. }) if context.was_spare(&place.host).await => {}
+                Err(Refused { why, .. }) => Record::begin(&context.store, &place, &head).await.end(State::Failed, Some(why)).await,
             }
         }
         Some(b'A'..=b'Z') => serve(context, client, Via::Tunnel(place), None).await,
@@ -158,31 +159,47 @@ async fn confirm(client: &mut Connection) -> bool {
     client.stream.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n").await.is_ok() && client.stream.flush().await.is_ok()
 }
 
+/// Why TLS with a client did not begin.
+struct Refused {
+    why: String,
+    /// It has gone without saying anything.
+    silent: bool,
+}
+
+impl From<String> for Refused {
+    fn from(why: String) -> Refused {
+        Refused { why, silent: false }
+    }
+}
+
 /// Speaks TLS with the client in place of the host. Tells whether they have agreed on HTTP/2.
-async fn accept(context: &Context, client: Connection, host: &str, http2: bool) -> Result<(Connection, bool), String> {
-    let failed = |error: openssl::error::ErrorStack| format!("No certificate could be made for {host}: {error}");
+async fn accept(context: &Context, client: Connection, host: &str, http2: bool) -> Result<(Connection, bool), Refused> {
+    let failed = |error: openssl::error::ErrorStack| Refused::from(format!("No certificate could be made for {host}: {error}"));
     let acceptor = context.ca.acceptor(host, http2).map_err(failed)?;
     let ssl = Ssl::new(acceptor.context()).map_err(failed)?;
     let mut stream = SslStream::new(ssl, Rewound { before: client.buffer, stream: client.stream }).map_err(failed)?;
     match timeout(CONNECT_TIMEOUT, Pin::new(&mut stream).accept()).await {
         Ok(Ok(())) => {
             let agreed = stream.ssl().selected_alpn_protocol() == Some(b"h2");
+            context.welcome(host);
             Ok((Connection::new(stream), agreed))
         }
         // Some say nothing, and sometimes what they say is lost with the connection.
         Ok(Err(error)) if error.ssl_error().is_none() || reason(&error).contains("unexpected eof") => {
-            Err("The client closed the connection during the TLS handshake. Maybe it does not accept the certificate of SemiProxy".into())
+            let why = "The client closed the connection during the TLS handshake. Maybe it does not accept the certificate of SemiProxy";
+            Err(Refused { why: why.into(), silent: true })
         }
         Ok(Err(error)) => {
             let why = reason(&error);
             let refused = why.contains("alert") && (why.contains("certificate") || why.contains("unknown ca"));
-            Err(if refused {
+            let why = if refused {
                 format!("The client did not accept the certificate of SemiProxy ({why})")
             } else {
                 format!("The TLS handshake with the client failed: {why}")
-            })
+            };
+            Err(why.into())
         }
-        Err(_) => Err("The TLS handshake with the client took too long".into()),
+        Err(_) => Err("The TLS handshake with the client took too long".to_owned().into()),
     }
 }
 
