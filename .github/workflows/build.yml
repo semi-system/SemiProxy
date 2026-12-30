@@ -237,6 +237,11 @@ jobs:
           done
           # With a real window, on a display that nobody sees.
           QT_QPA_PLATFORM=xcb xvfb-run -a timeout 60 unpacked/SemiProxy/semiproxy --demo 1000 --data "$PWD/started" --screenshot pictures/x11.png || status=$?
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/wayland"; mkdir -m 700 "$XDG_RUNTIME_DIR"
+          weston --backend=headless-backend.so --socket=trial --idle-time=0 >weston.log 2>&1 &
+          for _ in $(seq 50); do [ -S "$XDG_RUNTIME_DIR/trial" ] && break; sleep 0.2; done
+          WAYLAND_DISPLAY=trial QT_QPA_PLATFORM=wayland timeout 60 unpacked/SemiProxy/semiproxy --demo 1000 --data "$PWD/started" --screenshot pictures/wayland.png || { status=$?; cat weston.log; }
+          kill %1
           mv qt-away qt
           exit $status
 

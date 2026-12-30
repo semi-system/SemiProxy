@@ -45,6 +45,8 @@ SemiProxy never used more than 111 MB of memory for this.
 
 2026-12-31, Windows, Edge: a new profile signs in with the account of Windows by itself. With the arguments of SemiProxy it does not (`account_info` stays empty), and SmartScreen is not told what is visited. A login with a form and a session cookie works through the proxy, on a public site for such tests.
 
+On Linux CI also starts the package with a real window on X11 and on Wayland, each on a display that nobody sees.
+
 The installers are installed, started and removed by CI on both systems.
 
 ## Releasing
