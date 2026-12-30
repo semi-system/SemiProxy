@@ -12,6 +12,7 @@
 #include <QPainterPath>
 #include <QStyleOption>
 #include <QTabBar>
+#include <QTreeView>
 
 using namespace Qt::StringLiterals;
 
@@ -402,7 +403,7 @@ int SemiStyle::pixelMetric(PixelMetric metric, const QStyleOption *option, const
     case PM_HeaderMargin:
         return 8;
     case PM_FocusFrameHMargin:
-        return 8; // The distance of text from the edge of its cell.
+        return qobject_cast<const QTreeView *>(widget) ? 3 : 8; // The distance of text from the edge of its cell.
     case PM_MenuPanelWidth:
         return 1;
     case PM_MenuVMargin:
@@ -423,6 +424,8 @@ int SemiStyle::styleHint(StyleHint hint, const QStyleOption *option, const QWidg
     switch (hint) {
     case SH_TabBar_Alignment:
         return Qt::AlignLeft;
+    case SH_ItemView_ShowDecorationSelected:
+        return true;
     case SH_UnderlineShortcut:
     case SH_EtchDisabledText:
     case SH_DitherDisabledText:
@@ -450,6 +453,10 @@ QSize SemiStyle::sizeFromContents(ContentsType type, const QStyleOption *option,
         return {size.width() + 6, 34};
     case CT_HeaderSection:
         return {QProxyStyle::sizeFromContents(type, option, size, widget).width(), t.controlHeight};
+    case CT_ItemViewItem: {
+        const QSize usual = QProxyStyle::sizeFromContents(type, option, size, widget);
+        return qobject_cast<const QTreeView *>(widget) ? QSize(usual.width(), std::max(usual.height(), 23)) : usual;
+    }
     case CT_MenuBarItem:
         return {size.width() + 18, t.controlHeight};
     case CT_MenuItem:

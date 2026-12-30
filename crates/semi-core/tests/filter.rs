@@ -187,3 +187,14 @@ async fn a_hundred_thousand_rows_filter_quickly() {
     assert!(!ids.is_empty() && ids.len() < rows);
     assert!(begun.elapsed() < Duration::from_millis(allowed), "{:?}", begun.elapsed());
 }
+
+#[tokio::test]
+async fn only_what_is_under_an_address() {
+    let folder = tempfile::tempdir().unwrap();
+    let store = Store::create_temp(folder.path()).unwrap();
+    sample::fill(&store, 40).await;
+    let under = Filter { under: "https://shop.example.test/api/v1/products".into(), ..Filter::default() };
+    let ids = store.query(&under, &Sort::default(), &Cancel::default()).unwrap();
+    assert_eq!(ids.len(), 4);
+    assert_eq!(store.matching(&[1, ids[0], 2], &under).unwrap(), [ids[0]]);
+}

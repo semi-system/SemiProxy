@@ -29,6 +29,7 @@ use crate::repeater::{self, Entry, Tab};
 use crate::replace::Rules;
 use crate::scope::Scope;
 use crate::sender::{SendOptions, Target, send};
+use crate::site::{Keeper, Site, SiteItem, SiteWork};
 use crate::store::{Change, DEFAULT_BODY_LIMIT, Message, Row, Side, State, Store, StoreError, Version};
 
 /// The interface is not woken more often than it can draw something new.
@@ -43,7 +44,12 @@ const STOP_WITHIN: Duration = Duration::from_secs(4);
 pub enum Event {
     /// Rows were added to the view or taken from it, or are in another order.
     ViewChanged {
+        table: Table,
         count: u64,
+    },
+    /// There is more in the site map, or it is another one.
+    SiteChanged {
+        remade: bool,
     },
     /// This row shows something else now.
     RowChanged(u64),
@@ -52,7 +58,7 @@ pub enum Event {
     StoreProblem(String),
     /// It can again, but what was lost in between is lost.
     StoreSolved,
-    FilterFailed(String),
+    FilterFailed(Table, String),
     /// Other messages wait in Intercept than before.
     HeldChanged,
     /// Something was sent, and is now the last entry of its tab.
@@ -78,6 +84,15 @@ pub enum Event {
     },
 }
 
+/// The tables with the rows of the project. Each has its own filter and order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Table {
+    History,
+    SiteMap,
+}
+
+const TABLES: [Table; 2] = [Table::History, Table::SiteMap];
+
 /// A message in all the ways it is shown.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MessageView {
@@ -95,7 +110,7 @@ pub struct MessageView {
 pub struct Engine {
     shared: Arc<Shared>,
     runtime: Option<Runtime>,
-    viewer: Option<JoinHandle<()>>,
+    threads: Vec<JoinHandle<()>>,
 }
 
 struct Shared {
@@ -113,14 +128,22 @@ struct Shared {
     bound: Mutex<Option<SocketAddr>>,
     body_limit: AtomicU64,
     events: Arc<Events>,
-    view: Arc<View>,
-    work: mpsc::Sender<Work>,
+    /// In the order of [`TABLES`].
+    tables: [Shown; 2],
+    site: Arc<Mutex<Site>>,
+    site_work: mpsc::Sender<SiteWork>,
     requests: AtomicU64,
     /// What the tabs of the repeater are waiting for.
     sending: Mutex<HashMap<u64, AbortHandle>>,
     /// The attacks that run, or whose results somebody looks at.
     attacks: Mutex<HashMap<u64, Arc<OpenAttack>>>,
-    last_view: Mutex<(Filter, Sort)>,
+}
+
+/// A table, and the thread that keeps it.
+struct Shown {
+    view: Arc<View>,
+    work: mpsc::Sender<Work>,
+    asked: Mutex<(Filter, Sort)>,
 }
 
 struct Project {
@@ -140,8 +163,9 @@ impl Engine {
         let ca = CertAuthority::load_or_create(folder).map_err(|error| error.to_string())?;
         let store = Arc::new(Store::create_temp(&folder.join("temporary")).map_err(|error| error.to_string())?);
         let events = Arc::new(Events { wake, handle: runtime.handle().clone(), waiting: Mutex::default() });
-        let view = Arc::new(View::default());
-        let (work, queue) = mpsc::channel();
+        let (site_work, site_queue) = mpsc::channel();
+        let queues = TABLES.map(|_| mpsc::channel());
+        let tables = [0, 1].map(|at: usize| Shown { view: Arc::default(), work: queues[at].0.clone(), asked: Mutex::default() });
         let shared = Arc::new(Shared {
             folder: folder.to_owned(),
             ca: Arc::new(ca),
@@ -154,29 +178,36 @@ impl Engine {
             bound: Mutex::default(),
             body_limit: AtomicU64::new(DEFAULT_BODY_LIMIT),
             events: events.clone(),
-            view: view.clone(),
-            work,
+            tables,
+            site: Arc::default(),
+            site_work,
             requests: AtomicU64::new(1),
             sending: Mutex::default(),
             attacks: Mutex::default(),
-            last_view: Mutex::default(),
         });
         shared.watch(&store, 0);
         let told = events.clone();
         shared.interceptor.observe(move || told.add(|waiting| waiting.held = true));
-        let mut viewer = Viewer {
-            events,
-            view,
-            project: 0,
-            store,
-            filter: Filter::default(),
-            sort: Sort::default(),
-            cancel: Cancel::default(),
-            sort_at: None,
-        };
-        let viewer =
-            std::thread::Builder::new().name("view".into()).spawn(move || viewer.run(&queue)).map_err(|error| error.to_string())?;
-        Ok(Engine { shared, runtime: Some(runtime), viewer: Some(viewer) })
+        let mut threads = Vec::new();
+        for (table, (_, queue)) in TABLES.into_iter().zip(queues) {
+            let mut viewer = Viewer {
+                table,
+                events: events.clone(),
+                view: shared.tables[table as usize].view.clone(),
+                project: 0,
+                store: store.clone(),
+                filter: Filter::default(),
+                sort: Sort::default(),
+                cancel: Cancel::default(),
+                sort_at: None,
+            };
+            threads.push(std::thread::Builder::new().name("view".into()).spawn(move || viewer.run(&queue)));
+        }
+        let changed = Box::new(move |remade| events.push(Event::SiteChanged { remade }));
+        let keeper = Keeper { site: shared.site.clone(), project: 0, store, changed };
+        threads.push(std::thread::Builder::new().name("site map".into()).spawn(move || keeper.run(&site_queue)));
+        let threads = threads.into_iter().collect::<Result<_, _>>().map_err(|error| error.to_string())?;
+        Ok(Engine { shared, runtime: Some(runtime), threads })
     }
 
     /// Everything that has happened since the last time.
@@ -210,10 +241,16 @@ impl Engine {
         self.store().set_body_limit(bytes);
     }
 
-    pub fn set_view(&self, filter: Filter, sort: Sort) {
-        *locked(&self.shared.last_view) = (filter.clone(), sort);
-        let cancel = self.shared.view.next_search();
-        let _ = self.shared.work.send(Work::View(filter, sort, cancel));
+    pub fn set_view(&self, table: Table, filter: Filter, sort: Sort) {
+        let shown = &self.shared.tables[table as usize];
+        *locked(&shown.asked) = (filter.clone(), sort);
+        let cancel = shown.view.next_search();
+        let _ = shown.work.send(Work::View(filter, sort, cancel));
+    }
+
+    /// What is below a place in the site map, to which these names lead.
+    pub fn site_children(&self, names: &[String], in_scope_only: bool) -> Vec<SiteItem> {
+        locked(&self.shared.site).children(names, in_scope_only)
     }
 
     pub fn interceptor(&self) -> &Interceptor {
@@ -233,10 +270,13 @@ impl Engine {
             Ok(())
         });
         self.shared.interceptor.set_scope(scope);
-        let (filter, sort) = locked(&self.shared.last_view).clone();
-        if filter.in_scope {
-            self.set_view(filter, sort);
+        for table in TABLES {
+            let (filter, sort) = locked(&self.shared.tables[table as usize].asked).clone();
+            if filter.in_scope {
+                self.set_view(table, filter, sort);
+            }
         }
+        let _ = self.shared.site_work.send(SiteWork::Scope);
     }
 
     /// The rules of the project that change every message on its way.
@@ -501,9 +541,9 @@ impl Engine {
     }
 
     /// Some rows of the current view.
-    pub fn page(&self, from: u64, count: u32) -> Vec<Row> {
+    pub fn page(&self, table: Table, from: u64, count: u32) -> Vec<Row> {
         let ids: Vec<_> = {
-            let ids = locked(&self.shared.view.ids);
+            let ids = locked(&self.shared.tables[table as usize].view.ids);
             let from = usize::try_from(from).unwrap_or(usize::MAX).min(ids.len());
             ids[from..ids.len().min(from.saturating_add(count as usize))].to_vec()
         };
@@ -511,8 +551,8 @@ impl Engine {
     }
 
     /// The place of a row in the current view.
-    pub fn position(&self, id: u64) -> Option<u64> {
-        locked(&self.shared.view.ids).iter().position(|&other| other == id).map(|at| at as u64)
+    pub fn position(&self, table: Table, id: u64) -> Option<u64> {
+        locked(&self.shared.tables[table as usize].view.ids).iter().position(|&other| other == id).map(|at| at as u64)
     }
 
     /// Brings a message with [`Event::MessageReady`]. Returns the number of the request.
@@ -641,7 +681,9 @@ impl Engine {
 impl Drop for Engine {
     fn drop(&mut self) {
         let Some(runtime) = self.runtime.take() else { return };
-        self.shared.view.next_search();
+        for shown in &self.shared.tables {
+            shown.view.next_search();
+        }
         runtime.block_on(async {
             let attacks = std::mem::take(&mut *locked(&self.shared.attacks));
             let stop = async {
@@ -652,9 +694,12 @@ impl Drop for Engine {
             };
             let _ = tokio::time::timeout(STOP_WITHIN, stop).await;
         });
-        let _ = self.shared.work.send(Work::Stop);
-        if let Some(viewer) = self.viewer.take() {
-            let _ = viewer.join();
+        for shown in &self.shared.tables {
+            let _ = shown.work.send(Work::Stop);
+        }
+        let _ = self.shared.site_work.send(SiteWork::Stop);
+        for thread in self.threads.drain(..) {
+            let _ = thread.join();
         }
         runtime.shutdown_timeout(Duration::from_secs(1));
         // With `shared` the last one who knows the store goes, and closing it writes everything.
@@ -672,15 +717,21 @@ impl Shared {
             let mut project = locked(&self.project);
             let number = project.number + 1;
             let old = std::mem::replace(&mut *project, Project { number, store: store.clone() });
-            self.view.next_search();
-            locked(&self.view.ids).clear();
+            for shown in &self.tables {
+                shown.view.next_search();
+                locked(&shown.view.ids).clear();
+            }
+            *locked(&self.site) = Site::default();
             for (_, sending) in locked(&self.sending).drain() {
                 sending.abort();
             }
             self.interceptor.set_scope(store.scope());
             self.interceptor.set_rules(store.setting("replace").and_then(|text| Rules::from_json(&text)).unwrap_or_default());
             let attacks = std::mem::take(&mut *locked(&self.attacks));
-            let _ = self.work.send(Work::Project(number, store.clone()));
+            for shown in &self.tables {
+                let _ = shown.work.send(Work::Project(number, store.clone()));
+            }
+            let _ = self.site_work.send(SiteWork::Project(number, store.clone()));
             self.watch(&store, number);
             (old, attacks)
         };
@@ -725,9 +776,15 @@ impl Shared {
     }
 
     fn watch(&self, store: &Store, number: u64) {
-        let (events, work) = (self.events.clone(), self.work.clone());
+        let (events, site) = (self.events.clone(), self.site_work.clone());
+        let tables = [0, 1].map(|at: usize| self.tables[at].work.clone());
         store.observe(move |change| match change {
-            Change::Rows(ids) => drop(work.send(Work::Rows(number, ids))),
+            Change::Rows(ids) => {
+                for table in &tables {
+                    let _ = table.send(Work::Rows(number, ids.clone()));
+                }
+                let _ = site.send(SiteWork::Rows(number, ids));
+            }
             Change::Problem(text) => events.push(Event::StoreProblem(text)),
             Change::Solved => events.push(Event::StoreSolved),
         });
@@ -874,7 +931,8 @@ struct Events {
 struct Waiting {
     events: Vec<Event>,
     rows: BTreeSet<u64>,
-    count: Option<u64>,
+    /// In the order of [`TABLES`].
+    counts: [Option<u64>; 2],
     held: bool,
     /// It was woken, and has not come yet.
     woken: bool,
@@ -923,7 +981,9 @@ impl Events {
         if std::mem::take(&mut waiting.held) {
             events.push(Event::HeldChanged);
         }
-        events.extend(waiting.count.take().map(|count| Event::ViewChanged { count }));
+        for (table, count) in TABLES.into_iter().zip(&mut waiting.counts) {
+            events.extend(count.take().map(|count| Event::ViewChanged { table, count }));
+        }
         events.extend(std::mem::take(&mut waiting.rows).into_iter().map(Event::RowChanged));
         events
     }
@@ -956,6 +1016,7 @@ enum Work {
 
 /// Keeps the view as the filter wants it, on a thread of its own.
 struct Viewer {
+    table: Table,
     events: Arc<Events>,
     view: Arc<View>,
     project: u64,
@@ -1027,17 +1088,17 @@ impl Viewer {
             Ok(ids) => {
                 let count = ids.len() as u64;
                 *locked(&self.view.ids) = ids;
-                self.events.add(|waiting| waiting.count = Some(count));
+                self.events.add(|waiting| waiting.counts[self.table as usize] = Some(count));
                 true
             }
             // Another search is already waiting.
             Err(FilterError::Cancelled) => true,
             Err(FilterError::BadRegex(text)) => {
-                self.events.push(Event::FilterFailed(text));
+                self.events.push(Event::FilterFailed(self.table, text));
                 false
             }
             Err(FilterError::Store(error)) => {
-                self.events.push(Event::FilterFailed(error.to_string()));
+                self.events.push(Event::FilterFailed(self.table, error.to_string()));
                 false
             }
         }
@@ -1082,7 +1143,7 @@ impl Viewer {
         drop(ids);
         self.events.add(|waiting| {
             if moved || count != before {
-                waiting.count = Some(count as u64);
+                waiting.counts[self.table as usize] = Some(count as u64);
             }
             waiting.rows.extend(accepted);
         });

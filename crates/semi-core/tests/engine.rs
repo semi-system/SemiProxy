@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use semi_core::engine::{Engine, Event};
+use semi_core::engine::{Engine, Event, Table};
 use semi_core::filter::{Column, Filter, Sort, status};
 use semi_core::proxy::intercept::{InterceptConfig, Verdict};
 use semi_core::replace::{Part, ReplaceRule, Rules};
@@ -44,7 +44,7 @@ fn setup() -> Setup {
 impl Setup {
     fn poll(&self) {
         for event in self.engine.poll() {
-            if let Event::ViewChanged { count } = event {
+            if let Event::ViewChanged { table: Table::History, count } = event {
                 self.count.set(Some(count));
             }
             self.waiting.borrow_mut().push_back(event);
@@ -124,8 +124,8 @@ fn a_visit_becomes_a_row_and_two_messages() {
     let setup = setup();
     let proxy = setup.listen(&[any()])[0].clone().unwrap();
     visit(proxy, b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 7\r\n\r\n{\"a\":1}");
-    setup.wait(|_| setup.engine.page(0, 10).first().filter(|row| row.state == State::Done).map(|_| ()));
-    let rows = setup.engine.page(0, 10);
+    setup.wait(|_| setup.engine.page(Table::History, 0, 10).first().filter(|row| row.state == State::Done).map(|_| ()));
+    let rows = setup.engine.page(Table::History, 0, 10);
     assert_eq!((rows.len(), rows[0].target.as_str(), rows[0].status), (1, "/page", Some(200)));
 
     let request = setup.engine.load_message(rows[0].id, Side::Response);
@@ -183,27 +183,27 @@ fn a_message_says_what_is_missing() {
 #[test]
 fn new_rows_join_the_current_view() {
     let setup = setup();
-    setup.engine.set_view(Filter { statuses: status::CLIENT_ERROR, ..Filter::default() }, Sort::default());
+    setup.engine.set_view(Table::History, Filter { statuses: status::CLIENT_ERROR, ..Filter::default() }, Sort::default());
     setup.wait_for_count(0);
     setup.fill(20);
     setup.wait_for_count(4);
-    assert!(setup.engine.page(0, 10).iter().all(|row| matches!(row.status, Some(400..=499))));
+    assert!(setup.engine.page(Table::History, 0, 10).iter().all(|row| matches!(row.status, Some(400..=499))));
 
-    setup.engine.set_view(Filter::default(), Sort { column: Column::Id, descending: true });
+    setup.engine.set_view(Table::History, Filter::default(), Sort { column: Column::Id, descending: true });
     setup.wait_for_count(20);
     setup.fill(1);
     setup.wait_for_count(21);
-    let ids: Vec<_> = setup.engine.page(0, 3).iter().map(|row| row.id).collect();
+    let ids: Vec<_> = setup.engine.page(Table::History, 0, 3).iter().map(|row| row.id).collect();
     assert_eq!(ids, [21, 20, 19]);
-    assert_eq!(setup.engine.page(20, 5).len(), 1);
-    assert!(setup.engine.page(21, 5).is_empty() && setup.engine.page(u64::MAX, 5).is_empty());
+    assert_eq!(setup.engine.page(Table::History, 20, 5).len(), 1);
+    assert!(setup.engine.page(Table::History, 21, 5).is_empty() && setup.engine.page(Table::History, u64::MAX, 5).is_empty());
 
     // In another order all of it is sorted again after a while.
-    setup.engine.set_view(Filter::default(), Sort { column: Column::Status, descending: true });
+    setup.engine.set_view(Table::History, Filter::default(), Sort { column: Column::Status, descending: true });
     setup.wait_for_count(21);
     setup.fill(20);
     setup.wait_for_count(41);
-    assert_eq!(setup.engine.page(0, 3).iter().map(|row| row.status).collect::<Vec<_>>(), [Some(500), Some(500), Some(422)]);
+    assert_eq!(setup.engine.page(Table::History, 0, 3).iter().map(|row| row.status).collect::<Vec<_>>(), [Some(500), Some(500), Some(422)]);
 }
 
 #[test]
@@ -238,7 +238,7 @@ fn the_last_change_is_never_lost() {
             if now != wakes {
                 wakes = now;
                 for event in setup.engine.poll() {
-                    if let Event::ViewChanged { count } = event {
+                    if let Event::ViewChanged { table: Table::History, count } = event {
                         seen = count;
                     }
                 }
@@ -255,9 +255,9 @@ fn a_newer_filter_replaces_a_running_one() {
     setup.fill(3000);
     let slow = Filter { text: "nowhere".into(), bodies: true, ..Filter::default() };
     for _ in 0..20 {
-        setup.engine.set_view(slow.clone(), Sort::default());
+        setup.engine.set_view(Table::History, slow.clone(), Sort::default());
     }
-    setup.engine.set_view(Filter { text: "robots".into(), ..Filter::default() }, Sort::default());
+    setup.engine.set_view(Table::History, Filter { text: "robots".into(), ..Filter::default() }, Sort::default());
     setup.wait_for_count(150);
 }
 
@@ -266,10 +266,10 @@ fn a_bad_filter_keeps_the_view() {
     let setup = setup();
     setup.fill(20);
     setup.wait_for_count(20);
-    setup.engine.set_view(Filter { text: "(".into(), regex: true, ..Filter::default() }, Sort::default());
-    let why = setup.wait(|event| if let Event::FilterFailed(why) = event { Some(why) } else { None });
+    setup.engine.set_view(Table::History, Filter { text: "(".into(), regex: true, ..Filter::default() }, Sort::default());
+    let why = setup.wait(|event| if let Event::FilterFailed(Table::History, why) = event { Some(why) } else { None });
     assert!(why.contains("character 1"), "{why}");
-    assert_eq!(setup.engine.page(0, 100).len(), 20);
+    assert_eq!(setup.engine.page(Table::History, 0, 100).len(), 20);
 }
 
 fn opened(setup: &Setup, request: u64) -> Result<(std::path::PathBuf, bool), String> {
@@ -301,7 +301,7 @@ fn projects_come_and_go() {
     setup.wait_for_count(21);
     let missing = opened(&setup, setup.engine.open_project(Path::new("/missing.semi")));
     assert!(missing.is_err());
-    assert_eq!(setup.engine.page(0, 100).len(), 21);
+    assert_eq!(setup.engine.page(Table::History, 0, 100).len(), 21);
 }
 
 #[test]
@@ -336,7 +336,7 @@ fn what_a_crash_has_left_is_offered() {
     assert_eq!(setup.engine.leftovers(), std::slice::from_ref(&other));
     setup.engine.discard_leftovers();
     assert!(setup.engine.leftovers().is_empty() && !other.exists());
-    assert_eq!(setup.engine.page(0, 10).len(), 5);
+    assert_eq!(setup.engine.page(Table::History, 0, 10).len(), 5);
 }
 
 fn left_behind(setup: &Setup, name: &str) -> std::path::PathBuf {
@@ -375,7 +375,7 @@ fn listening_again_at_the_same_place_ends_nothing() {
     client.write_all(format!("GET http://{}/ HTTP/1.1\r\n\r\n", silent.local_addr().unwrap()).as_bytes()).unwrap();
     setup.wait_for_count(1);
     assert_eq!(setup.listen(&[proxy]), [Ok(proxy)]);
-    assert_eq!(setup.engine.page(0, 1)[0].state, State::Running);
+    assert_eq!(setup.engine.page(Table::History, 0, 1)[0].state, State::Running);
 }
 
 #[test]
@@ -395,7 +395,7 @@ fn a_part_of_something_compressed_is_not_called_damaged() {
     let setup = setup();
     let proxy = setup.listen(&[any()])[0].clone().unwrap();
     visit(proxy, b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: 100\r\n\r\n\x1f\x8b\x08");
-    setup.wait(|_| setup.engine.page(0, 1).first().filter(|row| row.state == State::Aborted).map(|_| ()));
+    setup.wait(|_| setup.engine.page(Table::History, 0, 1).first().filter(|row| row.state == State::Aborted).map(|_| ()));
     let request = setup.engine.load_message(1, Side::Response);
     let note = setup.wait(|event| match event {
         Event::MessageReady { request: number, view, .. } if number == request => Some(view.note),
@@ -412,7 +412,7 @@ fn only(text: &str) -> Scope {
 fn the_scope_belongs_to_the_project() {
     let setup = setup();
     setup.fill(20);
-    setup.engine.set_view(Filter { in_scope: true, ..Filter::default() }, Sort::default());
+    setup.engine.set_view(Table::History, Filter { in_scope: true, ..Filter::default() }, Sort::default());
     setup.wait_for_count(20);
     setup.engine.set_scope(only("auth.example.test"));
     setup.wait_for_count(2);
@@ -427,6 +427,32 @@ fn the_scope_belongs_to_the_project() {
     opened(&setup, setup.engine.open_project(&path)).unwrap();
     assert_eq!(setup.engine.scope(), only("auth.example.test"));
     setup.wait_for_count(4);
+}
+
+#[test]
+fn the_site_map_has_a_table_of_its_own() {
+    let setup = setup();
+    setup.fill(40);
+    setup.wait_for_count(40);
+    let hosts = |in_scope| -> Vec<_> { setup.engine.site_children(&[], in_scope).into_iter().map(|item| item.name).collect() };
+    setup.wait(|event| matches!(event, Event::SiteChanged { .. }).then(|| hosts(false).len()).filter(|&count| count == 4));
+    let under = Filter { under: "https://shop.example.test/api/v1/cart".into(), ..Filter::default() };
+    setup.engine.set_view(Table::SiteMap, under, Sort::default());
+    setup.wait(|event| matches!(event, Event::ViewChanged { table: Table::SiteMap, count: 6 }).then_some(()));
+    let rows = setup.engine.page(Table::SiteMap, 0, 100);
+    assert!(rows.iter().all(|row| row.target.starts_with("/api/v1/cart/")));
+    assert_eq!(setup.engine.position(Table::SiteMap, rows[1].id), Some(1));
+    assert_eq!(setup.engine.page(Table::History, 0, 100).len(), 40);
+    // What comes later is there as well.
+    setup.fill(20);
+    setup.wait(|event| matches!(event, Event::ViewChanged { table: Table::SiteMap, count: 9 }).then_some(()));
+    assert_eq!(hosts(true).len(), 4);
+    let rule = ScopeRule { enabled: true, include: true, text: "https://cdn.example.test/".into(), regex: false };
+    setup.engine.set_scope(Scope { rules: vec![rule] });
+    setup.wait(|event| matches!(event, Event::SiteChanged { remade: true }).then(|| hosts(true)).filter(|hosts| hosts.len() == 1));
+    opened(&setup, setup.engine.new_project()).unwrap();
+    setup.wait(|event| matches!(event, Event::SiteChanged { remade: true }).then_some(()));
+    assert!(hosts(false).is_empty());
 }
 
 #[test]

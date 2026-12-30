@@ -131,8 +131,11 @@ void CoreClient::fetch()
     for (const semi::EventItem &item : d->core->poll()) {
         switch (item.kind) {
         case semi::EventKind::ViewChanged:
-            m_count = qint64(item.number);
-            emit viewChanged(m_count);
+            m_counts[size_t(item.table)] = qint64(item.number);
+            emit viewChanged(qint64(item.number), RowTable(item.table));
+            break;
+        case semi::EventKind::SiteChanged:
+            emit siteChanged(item.remade);
             break;
         case semi::EventKind::RowChanged:
             emit rowChanged(item.number);
@@ -150,7 +153,7 @@ void CoreClient::fetch()
             emit storeSolved();
             break;
         case semi::EventKind::FilterFailed:
-            emit filterFailed(text(item.text));
+            emit filterFailed(text(item.text), RowTable(item.table));
             break;
         case semi::EventKind::HeldChanged:
             m_held.clear();
@@ -169,8 +172,9 @@ void CoreClient::fetch()
             break;
         case semi::EventKind::ProjectOpened:
             if (m_opening.remove(item.number)) {
-                m_count = 0;
-                emit viewChanged(0);
+                m_counts = {};
+                emit viewChanged(0, RowTable::History);
+                emit viewChanged(0, RowTable::SiteMap);
                 emit projectChanged();
                 emit scopeChanged();
             }
@@ -192,10 +196,10 @@ QList<Browser> CoreClient::findBrowsers()
     return browsers;
 }
 
-void CoreClient::setView(const HistoryFilter &filter)
+void CoreClient::setView(const HistoryFilter &filter, RowTable table)
 {
-    d->core->set_view({text(filter.text), filter.regex, filter.bodies, filter.statuses, filter.mimes, filter.inScope, semi::ColumnItem(filter.sortBy),
-                       filter.descending});
+    d->core->set_view(semi::TableItem(table), {text(filter.text), filter.regex, filter.bodies, filter.statuses, filter.mimes, filter.inScope, semi::ColumnItem(filter.sortBy),
+                       filter.descending, text(filter.under)});
 }
 
 qint64 CoreClient::total() const
@@ -203,17 +207,17 @@ qint64 CoreClient::total() const
     return qint64(d->core->total());
 }
 
-QList<HistoryRow> CoreClient::page(qint64 from, int count) const
+QList<HistoryRow> CoreClient::page(qint64 from, int count, RowTable table) const
 {
     QList<HistoryRow> rows;
-    for (const semi::RowItem &item : d->core->page(quint64(std::max<qint64>(0, from)), quint32(std::max(0, count))))
+    for (const semi::RowItem &item : d->core->page(semi::TableItem(table), quint64(std::max<qint64>(0, from)), quint32(std::max(0, count))))
         rows.append(historyRow(item));
     return rows;
 }
 
-qint64 CoreClient::position(quint64 id) const
+qint64 CoreClient::position(quint64 id, RowTable table) const
 {
-    return d->core->position(id);
+    return d->core->position(semi::TableItem(table), id);
 }
 
 quint64 CoreClient::loadMessage(quint64 id, bool response, bool edited)
@@ -275,6 +279,26 @@ void CoreClient::setScope(const QList<ScopeRule> &rules)
         items.push_back({rule.enabled, rule.include, text(rule.text), rule.regex});
     d->core->set_scope(std::move(items));
     emit scopeChanged();
+}
+
+void CoreClient::addToScope(const QString &start, bool include)
+{
+    const ScopeRule rule{true, include, start, false};
+    QList<ScopeRule> rules = scope();
+    // Excluding wins, so what was excluded before has to go to be in scope again.
+    if (include)
+        rules.removeIf([&](const ScopeRule &other) { return !other.include && !other.regex && other.text == start; });
+    if (!rules.contains(rule))
+        rules << rule;
+    setScope(rules);
+}
+
+QList<SiteItem> CoreClient::siteChildren(const QStringList &names, bool inScopeOnly) const
+{
+    QList<SiteItem> items;
+    for (const semi::SiteItem &item : d->core->site_children(list(names), inScopeOnly))
+        items.append({text(item.name), text(item.url), item.has_children, item.requested});
+    return items;
 }
 
 bool CoreClient::isInScope(const QString &url) const

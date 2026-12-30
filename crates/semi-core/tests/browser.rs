@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use semi_core::browser::{BrowserError, arguments, find_browsers, profile};
-use semi_core::engine::{Engine, Event};
+use semi_core::engine::{Engine, Event, Table};
 use semi_core::store::State;
 use semi_testserver::{Script, TestServer, TlsOptions};
 
@@ -86,7 +86,7 @@ fn a_real_browser_goes_through_the_proxy() {
         let shown = String::from_utf8_lossy(&output.stdout);
         assert!(shown.contains("through the proxy"), "{} shows: {shown}", browser.name);
         std::thread::sleep(Duration::from_millis(200));
-        let row = engine.page(0, 1000).into_iter().find(|row| row.target == "/visited").expect("a row");
+        let row = engine.page(Table::History, 0, 1000).into_iter().find(|row| row.target == "/visited").expect("a row");
         assert_eq!((row.tls, row.host.as_str(), row.status, row.state), (true, "localhost", Some(200), State::Done));
     }
 }

@@ -8,6 +8,7 @@ use rusqlite::{Connection, OptionalExtension};
 use semi_http::{decode_body, parse_head};
 
 use crate::scope::Scope;
+use crate::site::is_under;
 use crate::store::{Message, Side, Store, StoreError, connect_reader, edited_message, message, url};
 
 /// The classes of status codes, as bits of [`Filter::statuses`].
@@ -49,6 +50,8 @@ pub struct Filter {
     pub mimes: u8,
     /// Leaves out what the scope of the project does not have.
     pub in_scope: bool,
+    /// Only this address and what is below it, or everything if it is empty.
+    pub under: String,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -118,6 +121,7 @@ struct Matcher {
     statuses: u8,
     mimes: u8,
     scope: Option<Scope>,
+    under: String,
 }
 
 const COLUMNS: &str = "id, host, port, tls, method, target, status, mime, title, notes";
@@ -131,7 +135,7 @@ impl Matcher {
             let words = filter.text.split_whitespace().map(|word| build(&regex::escape(word)));
             words.collect::<Result<_, _>>().map_err(|error| FilterError::BadRegex(explain(&error)))?
         };
-        Ok(Matcher { patterns, bodies: filter.bodies, statuses: filter.statuses, mimes: filter.mimes, scope })
+        Ok(Matcher { patterns, bodies: filter.bodies, statuses: filter.statuses, mimes: filter.mimes, scope, under: filter.under.clone() })
     }
 
     fn accepts(&self, connection: &Connection, row: &rusqlite::Row<'_>) -> Result<bool, FilterError> {
@@ -151,8 +155,12 @@ impl Matcher {
             return Ok(false);
         }
         let text = |at: usize| -> rusqlite::Result<&str> { Ok(row.get_ref(at)?.as_str()?) };
+        let address = || Ok::<_, rusqlite::Error>(url(row.get(3)?, text(1)?, row.get(2)?, text(5)?));
+        if !self.under.is_empty() && !is_under(&address()?, &self.under) {
+            return Ok(false);
+        }
         if let Some(scope) = &self.scope
-            && !scope.contains(&url(row.get(3)?, text(1)?, row.get(2)?, text(5)?))
+            && !scope.contains(&address()?)
         {
             return Ok(false);
         }
@@ -162,7 +170,7 @@ impl Matcher {
         let shown = format!(
             "{} {} {}\n{}\n{}",
             text(4)?,
-            url(row.get(3)?, text(1)?, row.get(2)?, text(5)?),
+            address()?,
             status.map_or(String::new(), |status| status.to_string()),
             text(8)?,
             text(9)?

@@ -23,6 +23,7 @@
 #include <QTabWidget>
 #include <QTableView>
 #include <QTableWidget>
+#include <QTreeView>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
@@ -329,6 +330,56 @@ private slots:
         QCOMPARE(m_core->scope(), QList<ScopeRule>({{true, true, u"*.example.test"_s, false}}));
     }
 
+    // Site map
+
+    void theSiteMapGrows()
+    {
+        m_window->showTab(MainWindow::Target);
+        m_core->addSamples(20);
+        QAbstractItemModel *model = tree()->model();
+        QTRY_COMPARE(model->rowCount(), 4);
+        const QModelIndex shop = model->index(3, 0);
+        QCOMPARE(shop.data().toString(), u"https://shop.example.test"_s);
+        tree()->expand(shop);
+        QCOMPARE(texts(shop), QStringList({u"account"_s, u"api"_s, u"assets"_s, u"robots.txt"_s}));
+        // Choosing a place shows what was asked for there.
+        tree()->setCurrentIndex(model->index(1, 0, shop));
+        QTRY_COMPARE(siteMap()->countText(), u"12 of 20"_s);
+        QCOMPARE(history()->countText(), u"20"_s);
+        siteMap()->findChild<QTableView *>()->selectRow(0);
+        QTRY_VERIFY(siteMap()->findChild<MessagePane *>(u"requestPane"_s)->editor()->bytes().startsWith("GET /api/v1/session"));
+
+        // What is new is put where it belongs, and everything else stays as it is.
+        const auto client = visit("/new/one");
+        QTRY_COMPARE(model->rowCount(), 5);
+        QVERIFY(tree()->isExpanded(model->index(4, 0)));
+        QCOMPARE(tree()->currentIndex().data().toString(), u"api"_s);
+        button(m_window.get(), u"everything"_s)->click();
+        QTRY_COMPARE(siteMap()->countText(), u"21"_s);
+    }
+
+    void theSiteMapShowsTheScope()
+    {
+        m_window->showTab(MainWindow::Target);
+        m_core->addSamples(20);
+        QAbstractItemModel *model = tree()->model();
+        QTRY_COMPARE(model->rowCount(), 4);
+        const QModelIndex shop = model->index(3, 0);
+        tree()->expand(shop);
+        tree()->expand(model->index(1, 0, shop));
+        tree()->setCurrentIndex(model->index(0, 0, model->index(1, 0, shop)));
+        button(m_window.get(), u"treeInScope"_s)->click();
+        QCOMPARE(model->rowCount(), 4);
+        m_core->addToScope(u"https://shop.example.test/api"_s, true);
+        QTRY_COMPARE(model->rowCount(), 1);
+        QCOMPARE(texts(model->index(0, 0)), QStringList({u"api"_s}));
+        QVERIFY(tree()->isExpanded(model->index(0, 0, model->index(0, 0))));
+        QCOMPARE(tree()->currentIndex().data().toString(), u"v1"_s);
+        m_core->newProject();
+        QTRY_COMPARE(model->rowCount(), 0);
+        QTRY_COMPARE(siteMap()->countText(), u"0"_s);
+    }
+
     // Match and replace
 
     void messagesAreChangedByRules()
@@ -402,6 +453,19 @@ private slots:
             sendAndWait(tab, 1);
             shoot(u"repeater"_s);
             m_window->showTab(MainWindow::Target);
+            if (theme == Theme::Graphite)
+                m_core->addSamples(200);
+            QTRY_VERIFY(tree()->model()->rowCount() >= 4);
+            const QModelIndex shop = tree()->model()->index(tree()->model()->rowCount() - 1, 0);
+            tree()->expand(shop);
+            tree()->expand(tree()->model()->index(1, 0, shop));
+            tree()->setCurrentIndex(tree()->model()->index(1, 0, shop));
+            QTest::qWait(300);
+            siteMap()->findChild<QTableView *>()->selectRow(1);
+            shoot(u"site-map"_s);
+            auto *target = m_window->findChild<QTabWidget *>(u"target"_s);
+            const auto back = qScopeGuard([&] { target->setCurrentIndex(0); });
+            target->setCurrentIndex(1);
             scope()->add({true, true, u"https://shop.example.test/"_s, false});
             scope()->add({true, false, u"https://shop.example.test/logout"_s, false});
             shoot(u"scope"_s);
@@ -418,9 +482,18 @@ private slots:
 
 private:
     InterceptPage *intercept() const { return m_window->findChild<InterceptPage *>(); }
-    HistoryPage *history() const { return m_window->findChild<HistoryPage *>(); }
+    HistoryPage *history() const { return m_window->findChild<HistoryPage *>(u"history"_s); }
     RepeaterPage *repeater() const { return m_window->findChild<RepeaterPage *>(); }
     ScopePage *scope() const { return m_window->findChild<ScopePage *>(); }
+    HistoryPage *siteMap() const { return m_window->findChild<HistoryPage *>(u"siteMap"_s); }
+    QTreeView *tree() const { return m_window->findChild<QTreeView *>(); }
+    static QStringList texts(const QModelIndex &above)
+    {
+        QStringList texts;
+        for (int row = 0; row < above.model()->rowCount(above); ++row)
+            texts << above.model()->index(row, 0, above).data().toString();
+        return texts;
+    }
     ReplacePage *replace() const { return m_window->findChild<ReplacePage *>(); }
     static QPushButton *named(const QWidget *where, const QString &text)
     {

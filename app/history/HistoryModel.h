@@ -15,7 +15,7 @@ class HistoryModel : public QAbstractTableModel
 public:
     enum Column { Number, Host, Method, Url, Params, Edited, Status, Length, Mime, Title, Notes, Tls, Ip, Time, Columns };
 
-    explicit HistoryModel(CoreClient *core, QObject *parent = nullptr);
+    HistoryModel(CoreClient *core, RowTable table, QObject *parent = nullptr);
 
     int rowCount(const QModelIndex &parent = {}) const override;
     int columnCount(const QModelIndex &parent = {}) const override;
@@ -35,6 +35,7 @@ private:
     void updateRow(quint64 id);
 
     CoreClient *m_core;
+    const RowTable m_table;
     HistoryFilter m_filter;
     int m_count = 0;
     quint64 m_first = 0, m_last = 0; // the ids at both ends

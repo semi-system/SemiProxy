@@ -9,6 +9,7 @@
 #include "ReplacePage.h"
 #include "ScopePage.h"
 #include "SettingsDialog.h"
+#include "SiteMapPage.h"
 #include "Tokens.h"
 
 #include <QActionGroup>
@@ -123,7 +124,13 @@ void MainWindow::connectCore()
     connect(m_core, &CoreClient::repeaterTabAdded, this, [this] { markTab(Repeater, true); });
     connect(m_core, &CoreClient::intruderTabAdded, this, [this] { markTab(Intruder, true); });
     connect(m_tabs, &QTabWidget::currentChanged, this, [this](int tab) { markTab(Tab(tab), false); });
-    setTabPage(Target, new ScopePage(m_core));
+    m_siteMap = new SiteMapPage(m_core);
+    auto *target = new QTabWidget;
+    target->setObjectName(u"target"_s);
+    target->setDocumentMode(true);
+    target->addTab(m_siteMap, tr("Site map"));
+    target->addTab(new ScopePage(m_core), tr("Scope"));
+    setTabPage(Target, target);
     connect(m_core, &CoreClient::listening, this, &MainWindow::showListeners);
     connect(m_core, &CoreClient::storeProblem, this, [this](const QString &text) {
         m_banners->show(u"store"_s, tr("New requests are not being saved to the project: %1").arg(text), {}, false);
@@ -485,7 +492,10 @@ void MainWindow::makeMenus()
         auto *choices = new QActionGroup(layouts);
         for (const auto &[layout, name] : {std::pair(HistoryPage::SideBySide, tr("&Side by side")), std::pair(HistoryPage::Stacked, tr("&Top and bottom")),
                                            std::pair(HistoryPage::Tabs, tr("T&abs"))}) {
-            QAction *action = layouts->addAction(name, this, [this, layout] { m_history->setMessageLayout(layout); });
+            QAction *action = layouts->addAction(name, this, [this, layout] {
+                m_history->setMessageLayout(layout);
+                m_siteMap->requests()->setMessageLayout(layout);
+            });
             action->setCheckable(true);
             action->setChecked(layout == m_history->messageLayout());
             choices->addAction(action);

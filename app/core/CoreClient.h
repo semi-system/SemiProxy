@@ -6,6 +6,7 @@
 #include <QObject>
 #include <QSet>
 
+#include <array>
 #include <memory>
 #include <optional>
 
@@ -22,11 +23,11 @@ public:
 
     static QList<Browser> findBrowsers();
 
-    void setView(const HistoryFilter &filter);
-    qint64 count() const { return m_count; }
+    void setView(const HistoryFilter &filter, RowTable table = RowTable::History);
+    qint64 count(RowTable table = RowTable::History) const { return m_counts[size_t(table)]; }
     qint64 total() const; // without the filter
-    QList<HistoryRow> page(qint64 from, int count) const;
-    qint64 position(quint64 id) const; // in the current view, or -1
+    QList<HistoryRow> page(qint64 from, int count, RowTable table = RowTable::History) const;
+    qint64 position(quint64 id, RowTable table = RowTable::History) const; // in the current view, or -1
     // `edited` is the message as it was passed on, if it was changed.
     quint64 loadMessage(quint64 id, bool response, bool edited = false);
     void annotate(quint64 id, const QString &notes, int color);
@@ -42,6 +43,9 @@ public:
 
     QList<ScopeRule> scope() const;
     void setScope(const QList<ScopeRule> &rules);
+    void addToScope(const QString &start, bool include); // or what is excluded from it
+    // What is below the place in the site map to which these names lead.
+    QList<SiteItem> siteChildren(const QStringList &names, bool inScopeOnly) const;
     bool isInScope(const QString &url) const;
     static QString scopeProblem(const ScopeRule &rule); // or nothing
 
@@ -111,12 +115,13 @@ public:
     void addSamples(int rows);
 
 signals:
-    void viewChanged(qint64 count);
+    void viewChanged(qint64 count, RowTable table);
+    void siteChanged(bool remade); // and not only larger
     void rowChanged(quint64 id);
     void listening(const QList<Listener> &listeners);
     void storeProblem(const QString &text);
     void storeSolved(); // but what was lost in between is lost
-    void filterFailed(const QString &text);
+    void filterFailed(const QString &text, RowTable table);
     void heldChanged();
     void interceptChanged(); // the rules, or whether it is on
     void scopeChanged();
@@ -140,7 +145,7 @@ private:
     std::unique_ptr<Private> d;
     std::shared_ptr<UiWaker::Target> m_target;
     QSet<quint64> m_opening; // the requests that bring another project
-    qint64 m_count = 0;
+    std::array<qint64, 2> m_counts{};
     QList<Listener> m_listeners;
     QList<HeldMessage> m_held;
     InterceptRules m_intercept;

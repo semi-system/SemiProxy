@@ -55,12 +55,13 @@ static quint8 bitsOf(const QPushButton *button)
     return bits;
 }
 
-HistoryPage::HistoryPage(CoreClient *core, QWidget *parent)
-    : QWidget(parent), m_core(core), m_model(new HistoryModel(core, this)), m_table(new DataTable), m_request(new MessagePane(tr("Request"))),
+HistoryPage::HistoryPage(CoreClient *core, RowTable table, QWidget *parent)
+    : QWidget(parent), m_core(core), m_rows(table), m_model(new HistoryModel(core, table, this)), m_table(new DataTable), m_request(new MessagePane(tr("Request"))),
       m_response(new MessagePane(tr("Response"))), m_split(new QSplitter(Qt::Vertical)), m_messages(new QSplitter), m_tabs(new QTabWidget),
       m_stack(new QStackedWidget), m_bar(new QWidget), m_text(new QLineEdit), m_count(new QLabel), m_problem(new QLabel), m_emptyText(new QLabel),
       m_typing(new QTimer(this)), m_reload(new QTimer(this))
 {
+    setObjectName(table == RowTable::History ? u"history"_s : u"siteMap"_s);
     makeBar();
     makeTable();
     m_request->setObjectName(u"requestPane"_s);
@@ -104,10 +105,10 @@ HistoryPage::HistoryPage(CoreClient *core, QWidget *parent)
     all->addWidget(m_split, 1);
 
     const QSettings settings;
-    setMessageLayout(MessageLayout(std::clamp(settings.value(u"history/layout"_s).toInt(), 0, int(Tabs))));
-    m_messages->restoreState(settings.value(u"history/messages"_s).toByteArray());
+    setMessageLayout(MessageLayout(std::clamp(settings.value(setting("layout")).toInt(), 0, int(Tabs))));
+    m_messages->restoreState(settings.value(setting("messages")).toByteArray());
     m_messages->setOrientation(m_layout == Stacked ? Qt::Vertical : Qt::Horizontal);
-    m_split->restoreState(settings.value(u"history/split"_s).toByteArray());
+    m_split->restoreState(settings.value(setting("split")).toByteArray());
 
     m_reload->setSingleShot(true);
     m_reload->setInterval(300);
@@ -115,7 +116,7 @@ HistoryPage::HistoryPage(CoreClient *core, QWidget *parent)
     connect(core, &CoreClient::rowChanged, this, [this](quint64 id) {
         if (id != m_id)
             return;
-        const HistoryRow now = m_model->row(int(m_core->position(id)));
+        const HistoryRow now = m_model->row(int(position(id)));
         const auto parts = [](const HistoryRow &row) { return std::tie(row.state, row.status, row.length, row.edited); };
         if (now.id != id || parts(now) == parts(m_shown))
             return; // Notes, for example, are not part of a message.
@@ -161,7 +162,9 @@ HistoryPage::HistoryPage(CoreClient *core, QWidget *parent)
         if (request == m_requestLoad || request == m_responseLoad)
             loaded();
     });
-    connect(core, &CoreClient::filterFailed, this, [this](const QString &text) {
+    connect(core, &CoreClient::filterFailed, this, [this](const QString &text, RowTable table) {
+        if (table != m_rows)
+            return;
         m_problem->setText(text);
         m_text->setProperty("wrong", true);
         m_text->update();
@@ -174,7 +177,9 @@ HistoryPage::HistoryPage(CoreClient *core, QWidget *parent)
         m_response->clear();
         showCount();
     });
-    connect(core, &CoreClient::viewChanged, this, [this] {
+    connect(core, &CoreClient::viewChanged, this, [this](qint64, RowTable table) {
+        if (table != m_rows)
+            return;
         m_problem->clear();
         m_text->setProperty("wrong", false);
         m_text->update();
@@ -183,13 +188,23 @@ HistoryPage::HistoryPage(CoreClient *core, QWidget *parent)
     showCount();
 }
 
+qint64 HistoryPage::position(quint64 id) const
+{
+    return m_core->position(id, m_rows);
+}
+
+QString HistoryPage::setting(const char *name) const
+{
+    return objectName() + u'/' + QLatin1StringView(name);
+}
+
 HistoryPage::~HistoryPage()
 {
     QSettings settings;
-    settings.setValue(u"history/split"_s, m_split->saveState());
-    settings.setValue(u"history/messages"_s, m_messages->saveState());
-    settings.setValue(u"history/layout"_s, int(m_layout));
-    settings.setValue(u"history/columns"_s, m_table->horizontalHeader()->saveState());
+    settings.setValue(setting("split"), m_split->saveState());
+    settings.setValue(setting("messages"), m_messages->saveState());
+    settings.setValue(setting("layout"), int(m_layout));
+    settings.setValue(setting("columns"), m_table->horizontalHeader()->saveState());
 }
 
 void HistoryPage::makeBar()
@@ -238,6 +253,7 @@ void HistoryPage::makeBar()
         row->addWidget(button);
     row->addWidget(m_count);
     row->addWidget(browser);
+    browser->setVisible(m_rows == RowTable::History);
 
     m_typing->setSingleShot(true);
     m_typing->setInterval(200);
@@ -252,7 +268,7 @@ void HistoryPage::makeTable()
     const QList<int> widths{58, 175, 84, 262, 82, 78, 78, 84, 74, 112, 96, 72, 96, 74};
     for (int i = 0; i < HistoryModel::Columns; ++i)
         header->resizeSection(i, widths[i]);
-    header->restoreState(QSettings().value(u"history/columns"_s).toByteArray());
+    header->restoreState(QSettings().value(setting("columns")).toByteArray());
     // The order of the rows itself starts anew every time, as everybody expects the newest at the end.
     header->setSortIndicator(HistoryModel::Number, Qt::AscendingOrder);
     m_table->setSortingEnabled(true);
@@ -276,7 +292,7 @@ void HistoryPage::rememberView()
 // Whoever looks at the end wants to see what comes, and everybody else what they were looking at.
 void HistoryPage::restoreView()
 {
-    const qint64 chosen = m_id ? m_core->position(m_id) : -1;
+    const qint64 chosen = m_id ? position(m_id) : -1;
     if (chosen >= 0 && m_table->currentIndex().row() != chosen)
         m_table->setCurrentIndex(m_model->index(int(chosen), 0));
     const bool newestLast = m_model->filter().sortBy == SortBy::Id && !m_model->filter().descending;
@@ -287,7 +303,7 @@ void HistoryPage::restoreView()
             m_table->scrollToTop();
     } else if (m_atEnd && newestLast) {
         m_table->scrollToTopRow(m_model->rowCount());
-    } else if (const qint64 top = m_top ? m_core->position(m_top) : 0; top >= 0) {
+    } else if (const qint64 top = m_top ? position(m_top) : 0; top >= 0) {
         m_table->scrollToTopRow(int(top));
     }
 }
@@ -297,6 +313,7 @@ void HistoryPage::applyFilter()
     m_typing->stop();
     HistoryFilter filter;
     filter.text = m_text->text();
+    filter.under = m_under;
     filter.regex = m_regex->isChecked();
     filter.bodies = m_bodies->isChecked();
     filter.inScope = m_inScope->isChecked();
@@ -307,6 +324,14 @@ void HistoryPage::applyFilter()
     m_mimes->setText(name(tr("MIME"), filter.mimes));
     m_newOrder = true;
     m_model->setFilter(filter);
+}
+
+void HistoryPage::setUnder(const QString &url)
+{
+    if (url == m_under)
+        return;
+    m_under = url;
+    applyFilter();
 }
 
 void HistoryPage::clearFilter()
@@ -329,7 +354,7 @@ void HistoryPage::clearFilter()
 
 void HistoryPage::showCount()
 {
-    const qint64 count = m_core->count(), total = m_core->total();
+    const qint64 count = m_core->count(m_rows), total = m_core->total();
     m_count->setText(count == total ? QString::number(total) : tr("%1 of %2").arg(count).arg(total));
     const bool empty = count == 0;
     if (empty) {
@@ -380,7 +405,7 @@ void HistoryPage::loadMessages(bool again)
     m_sameRow = again;
     m_again = false;
     m_loading = 2;
-    m_shown = m_model->row(int(m_core->position(m_id)));
+    m_shown = m_model->row(int(position(m_id)));
     m_requestLoad = m_core->loadMessage(m_id, false, m_editedRequest);
     m_responseLoad = m_core->loadMessage(m_id, true, m_editedResponse);
 }
@@ -453,16 +478,7 @@ void HistoryPage::sendToIntruder()
 
 void HistoryPage::addToScope(const HistoryRow &row, bool include)
 {
-    ScopeRule rule;
-    rule.include = include;
-    rule.text = row.url.left(row.url.indexOf(u'/', 8) + 1);
-    QList<ScopeRule> rules = m_core->scope();
-    // Excluding wins, so what was excluded before has to go to be in scope again.
-    if (include)
-        rules.removeIf([&](const ScopeRule &other) { return !other.include && !other.regex && other.text == rule.text; });
-    if (!rules.contains(rule))
-        rules << rule;
-    m_core->setScope(rules);
+    m_core->addToScope(row.url.left(row.url.indexOf(u'/', 8) + 1), include);
 }
 
 void HistoryPage::editNotes()

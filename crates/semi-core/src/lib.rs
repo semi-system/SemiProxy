@@ -13,5 +13,6 @@ pub mod replace;
 pub mod sample;
 pub mod scope;
 pub mod sender;
+pub mod site;
 pub mod store;
 pub mod tls;

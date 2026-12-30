@@ -25,11 +25,13 @@ class HistoryPage : public QWidget
 public:
     enum MessageLayout { SideBySide, Stacked, Tabs };
 
-    explicit HistoryPage(CoreClient *core, QWidget *parent = nullptr);
+    explicit HistoryPage(CoreClient *core, RowTable table = RowTable::History, QWidget *parent = nullptr);
     ~HistoryPage() override;
 
     quint64 currentId() const { return m_id; } // 0 without a selection
     void addToScope(const HistoryRow &row, bool include);
+    // Shows only what is at this address and below it, whatever the filter says.
+    void setUnder(const QString &url);
     void sendToRepeater();
     void sendToIntruder();
     void annotateCurrent(const QString &notes, int color);
@@ -51,6 +53,8 @@ private:
     void applyFilter();
     void clearFilter();
     void showCount();
+    qint64 position(quint64 id) const;
+    QString setting(const char *name) const;
     void rememberView();
     void restoreView();
     void choose(const QModelIndex &index);
@@ -60,6 +64,7 @@ private:
     void editNotes();
 
     CoreClient *m_core;
+    const RowTable m_rows;
     HistoryModel *m_model;
     DataTable *m_table;
     MessagePane *m_request, *m_response;
@@ -72,6 +77,7 @@ private:
     QLabel *m_count, *m_problem, *m_emptyText;
     QTimer *m_typing, *m_reload;
     MessageLayout m_layout = SideBySide;
+    QString m_under;
     quint64 m_id = 0;
     quint64 m_top = 0;       // the first row that can be seen, while the rows change
     bool m_atEnd = false;

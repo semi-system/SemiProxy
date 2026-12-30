@@ -187,6 +187,17 @@ enum class ResultOrder { Number, Payload, Position, Status, Length, Duration, Er
 // The same order as in the core.
 enum class Codec { Url, UrlAll, Html, Base64, Hex, Gzip };
 
+// Each table has a filter and an order of its own. The same order as in the core.
+enum class RowTable { History, SiteMap };
+
+// A host or a folder of the site map.
+struct SiteItem
+{
+    QString name, url;
+    bool hasChildren = false;
+    bool requested = false; // itself, and not only something below it
+};
+
 struct HistoryFilter
 {
     QString text;
@@ -197,6 +208,7 @@ struct HistoryFilter
     bool inScope = false;
     SortBy sortBy = SortBy::Id;
     bool descending = false;
+    QString under; // only this address and what is below it
 
     bool operator==(const HistoryFilter &) const = default;
 };

@@ -11,10 +11,14 @@ using namespace Qt::StringLiterals;
 static const int PAGE = 200;
 static const int KEPT_PAGES = 32;
 
-HistoryModel::HistoryModel(CoreClient *core, QObject *parent) : QAbstractTableModel(parent), m_core(core), m_pages(KEPT_PAGES)
+HistoryModel::HistoryModel(CoreClient *core, RowTable table, QObject *parent)
+    : QAbstractTableModel(parent), m_core(core), m_table(table), m_pages(KEPT_PAGES)
 {
-    update(core->count());
-    connect(core, &CoreClient::viewChanged, this, &HistoryModel::update);
+    update(core->count(table));
+    connect(core, &CoreClient::viewChanged, this, [this](qint64 count, RowTable table) {
+        if (table == m_table)
+            update(count);
+    });
     connect(core, &CoreClient::rowChanged, this, &HistoryModel::updateRow);
     connect(themeNotifier(), &ThemeNotifier::changed, this, [this] {
         if (m_count > 0)
@@ -39,7 +43,7 @@ HistoryRow HistoryModel::row(int row) const
     const int page = row / PAGE;
     QList<HistoryRow> *rows = m_pages.object(page);
     if (!rows) {
-        rows = new QList<HistoryRow>(m_core->page(qint64(page) * PAGE, PAGE));
+        rows = new QList<HistoryRow>(m_core->page(qint64(page) * PAGE, PAGE, m_table));
         m_pages.insert(page, rows);
     }
     return rows->value(row % PAGE);
@@ -140,7 +144,7 @@ void HistoryModel::sort(int column, Qt::SortOrder order)
     if (filter == m_filter)
         return;
     m_filter = filter;
-    m_core->setView(m_filter);
+    m_core->setView(m_filter, m_table);
 }
 
 void HistoryModel::setFilter(const HistoryFilter &filter)
@@ -150,7 +154,7 @@ void HistoryModel::setFilter(const HistoryFilter &filter)
     m_filter = filter;
     m_filter.sortBy = sortBy;
     m_filter.descending = descending;
-    m_core->setView(m_filter);
+    m_core->setView(m_filter, m_table);
 }
 
 void HistoryModel::update(qint64 count)
@@ -162,14 +166,14 @@ void HistoryModel::update(qint64 count)
     const auto take = [&] {
         m_pages.clear();
         m_count = now;
-        m_first = m_core->page(0, 1).value(0).id;
-        m_last = m_core->page(now - 1, 1).value(0).id;
+        m_first = m_core->page(0, 1, m_table).value(0).id;
+        m_last = m_core->page(now - 1, 1, m_table).value(0).id;
     };
-    if (grown && m_core->position(m_first) == 0 && m_core->position(m_last) == m_count - 1) {
+    if (grown && m_core->position(m_first, m_table) == 0 && m_core->position(m_last, m_table) == m_count - 1) {
         beginInsertRows({}, m_count, now - 1);
         take();
         endInsertRows();
-    } else if (grown && m_core->position(m_first) == more && m_core->position(m_last) == now - 1) {
+    } else if (grown && m_core->position(m_first, m_table) == more && m_core->position(m_last, m_table) == now - 1) {
         beginInsertRows({}, 0, more - 1);
         take();
         endInsertRows();

@@ -88,7 +88,7 @@ private slots:
     {
         m_core->addSamples(20);
         QTRY_COMPARE(m_core->count(), 20);
-        m_window->findChild<HistoryPage *>()->findChild<QTableView *>()->selectRow(5);
+        m_window->findChild<HistoryPage *>(u"history"_s)->findChild<QTableView *>()->selectRow(5);
         QTest::keyClick(m_window.get(), Qt::Key_I, Qt::ControlModifier);
         QCOMPARE(page()->tabs().size(), 1);
         QVERIFY(m_window->tabTexts().value(MainWindow::Intruder).contains(u'•'));

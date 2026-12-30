@@ -12,6 +12,7 @@ class HistoryPage;
 class InterceptPage;
 class IntruderPage;
 class RepeaterPage;
+class SiteMapPage;
 class QFileDialog;
 class QLabel;
 class QMenu;
@@ -72,6 +73,7 @@ private:
 
     CoreClient *m_core;
     HistoryPage *m_history = nullptr;
+    SiteMapPage *m_siteMap = nullptr;
     InterceptPage *m_intercept = nullptr;
     RepeaterPage *m_repeater = nullptr;
     IntruderPage *m_intruder = nullptr;

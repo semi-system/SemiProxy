@@ -8,7 +8,7 @@ use std::sync::Arc;
 use cxx::UniquePtr;
 use semi_core::browser::find_browsers as all_browsers;
 use semi_core::codec::Codec;
-use semi_core::engine::{Engine, Event, MessageView};
+use semi_core::engine::{Engine, Event, MessageView, Table};
 use semi_core::filter::{Column, Filter, Sort};
 use semi_core::intruder::attack::Kind;
 use semi_core::intruder::payloads::{PayloadSet, Source};
@@ -20,6 +20,7 @@ use semi_core::replace::Rules;
 use semi_core::sample;
 use semi_core::scope::{Scope, ScopeRule};
 use semi_core::sender::{Redirects, SendOptions, Target};
+use semi_core::site;
 use semi_core::store::{Row, Side, State, Version};
 
 #[cxx::bridge(namespace = "semi")]
@@ -85,10 +86,26 @@ mod ffi {
         in_scope: bool,
         column: ColumnItem,
         descending: bool,
+        /// Only this address and what is below it, or everything if it is empty.
+        under: String,
+    }
+
+    /// The table of the history, or the one of the site map.
+    enum TableItem {
+        History,
+        SiteMap,
+    }
+
+    struct SiteItem {
+        name: String,
+        url: String,
+        has_children: bool,
+        requested: bool,
     }
 
     enum EventKind {
         ViewChanged,
+        SiteChanged,
         RowChanged,
         Listening,
         StoreProblem,
@@ -104,6 +121,9 @@ mod ffi {
 
     struct EventItem {
         kind: EventKind,
+        table: TableItem,
+        /// Whether the site map is another one.
+        remade: bool,
         /// How many rows, which row, which request, or which tab.
         number: u64,
         /// The new entry of a tab.
@@ -281,12 +301,13 @@ mod ffi {
         type Core;
         fn open_core(waker: UniquePtr<UiWaker>, folder: &str) -> Result<Box<Core>>;
         fn poll(self: &Core) -> Vec<EventItem>;
-        fn set_view(self: &Core, filter: FilterItem);
-        fn page(self: &Core, from: u64, count: u32) -> Vec<RowItem>;
+        fn set_view(self: &Core, table: TableItem, filter: FilterItem);
+        fn site_children(self: &Core, names: Vec<String>, in_scope_only: bool) -> Vec<SiteItem>;
+        fn page(self: &Core, table: TableItem, from: u64, count: u32) -> Vec<RowItem>;
         /// How many rows there are without a filter.
         fn total(self: &Core) -> u64;
         /// -1 if the row is not in the view.
-        fn position(self: &Core, id: u64) -> i64;
+        fn position(self: &Core, table: TableItem, id: u64) -> i64;
         /// `edited` is the message as it was passed on, if it was changed.
         fn load_message(self: &Core, id: u64, response: bool, edited: bool) -> u64;
         fn annotate(self: &Core, id: u64, notes: &str, color: u8);
@@ -372,7 +393,8 @@ mod ffi {
 
 use ffi::{
     AttackItem, BrowserItem, CodecItem, ColumnItem, EntryItem, EventItem, EventKind, FilterItem, HeldItem, InterceptItem, IntruderItem,
-    ListenItem, PhaseItem, RedirectItem, ResultColumnItem, ResultItem, RowItem, ScopeItem, SendItem, StateItem, TabItem, TargetItem,
+    ListenItem, PhaseItem, RedirectItem, ResultColumnItem, ResultItem, RowItem, ScopeItem, SendItem, SiteItem, StateItem, TabItem,
+    TableItem, TargetItem,
 };
 
 struct Waker(UniquePtr<ffi::UiWaker>);
@@ -420,7 +442,15 @@ impl Core {
         guard(|| self.0.poll().into_iter().map(event_item).collect()).unwrap_or_default()
     }
 
-    fn set_view(&self, filter: FilterItem) {
+    fn site_children(&self, names: Vec<String>, in_scope_only: bool) -> Vec<SiteItem> {
+        let item = |item: site::SiteItem| {
+            let site::SiteItem { name, url, has_children, requested } = item;
+            SiteItem { name, url, has_children, requested }
+        };
+        guard(|| self.0.site_children(&names, in_scope_only).into_iter().map(item).collect()).unwrap_or_default()
+    }
+
+    fn set_view(&self, shown: TableItem, filter: FilterItem) {
         let column = match filter.column {
             ColumnItem::Host => Column::Host,
             ColumnItem::Method => Column::Method,
@@ -438,20 +468,20 @@ impl Core {
             _ => Column::Id,
         };
         let sort = Sort { column, descending: filter.descending };
-        let FilterItem { text, regex, bodies, statuses, mimes, in_scope, .. } = filter;
-        let _ = guard(|| self.0.set_view(Filter { text, regex, bodies, statuses, mimes, in_scope }, sort));
+        let FilterItem { text, regex, bodies, statuses, mimes, in_scope, under, .. } = filter;
+        let _ = guard(|| self.0.set_view(table(shown), Filter { text, regex, bodies, statuses, mimes, in_scope, under }, sort));
     }
 
-    fn page(&self, from: u64, count: u32) -> Vec<RowItem> {
-        guard(|| self.0.page(from, count).into_iter().map(row_item).collect()).unwrap_or_default()
+    fn page(&self, shown: TableItem, from: u64, count: u32) -> Vec<RowItem> {
+        guard(|| self.0.page(table(shown), from, count).into_iter().map(row_item).collect()).unwrap_or_default()
     }
 
     fn total(&self) -> u64 {
         guard(|| self.0.store().count()).unwrap_or(0)
     }
 
-    fn position(&self, id: u64) -> i64 {
-        guard(|| self.0.position(id)).ok().flatten().and_then(|at| i64::try_from(at).ok()).unwrap_or(-1)
+    fn position(&self, shown: TableItem, id: u64) -> i64 {
+        guard(|| self.0.position(table(shown), id)).ok().flatten().and_then(|at| i64::try_from(at).ok()).unwrap_or(-1)
     }
 
     fn load_message(&self, id: u64, response: bool, edited: bool) -> u64 {
@@ -868,9 +898,22 @@ fn row_item(row: Row) -> RowItem {
     }
 }
 
+fn table(item: TableItem) -> Table {
+    if item == TableItem::SiteMap { Table::SiteMap } else { Table::History }
+}
+
+fn table_item(table: Table) -> TableItem {
+    match table {
+        Table::History => TableItem::History,
+        Table::SiteMap => TableItem::SiteMap,
+    }
+}
+
 fn event_item(event: Event) -> EventItem {
     let mut item = EventItem {
         kind: EventKind::ViewChanged,
+        table: TableItem::History,
+        remade: false,
         number: 0,
         entry: 0,
         text: String::new(),
@@ -883,7 +926,14 @@ fn event_item(event: Event) -> EventItem {
         listeners: Vec::new(),
     };
     match event {
-        Event::ViewChanged { count } => item.number = count,
+        Event::ViewChanged { table, count } => {
+            item.table = table_item(table);
+            item.number = count;
+        }
+        Event::SiteChanged { remade } => {
+            item.kind = EventKind::SiteChanged;
+            item.remade = remade;
+        }
         Event::RowChanged(id) => {
             item.kind = EventKind::RowChanged;
             item.number = id;
@@ -903,7 +953,8 @@ fn event_item(event: Event) -> EventItem {
             item.text = text;
         }
         Event::StoreSolved => item.kind = EventKind::StoreSolved,
-        Event::FilterFailed(text) => {
+        Event::FilterFailed(table, text) => {
+            item.table = table_item(table);
             item.kind = EventKind::FilterFailed;
             item.text = text;
         }
