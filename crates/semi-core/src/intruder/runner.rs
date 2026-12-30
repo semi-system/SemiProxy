@@ -14,6 +14,7 @@ use tokio::task::JoinSet;
 use super::attack::{Attack, Kind, Shot};
 use super::payloads::PayloadSet;
 use crate::proxy::connect::{Place, Server, connect};
+use crate::proxy::upstream::Route;
 use crate::scope::Scope;
 use crate::sender::{Answer, Redirects, SendOptions, Target, exchange, offer, prepare, send};
 use crate::store::{DEFAULT_BODY_LIMIT, Store, StoreError};
@@ -234,6 +235,7 @@ pub(crate) async fn run(
     id: u64,
     config: Config,
     scope: Scope,
+    route: Route,
     progress: Arc<Progress>,
     written: impl Fn() + Send + Sync + 'static,
 ) -> Result<(), String> {
@@ -244,6 +246,7 @@ pub(crate) async fn run(
         redirects: config.redirects,
         timeout: Duration::from_secs(config.timeout_s.max(1)),
         body_limit: DEFAULT_BODY_LIMIT,
+        route,
     };
     let work = Arc::new(Work {
         options,
@@ -371,7 +374,7 @@ async fn on_connection(work: &Work, request: &[u8], server: &mut Option<Server>,
     // It was not there any more, which says nothing about the request.
     let target = &work.config.target;
     let place = Place { host: target.host.clone(), port: target.port, tls: target.tls };
-    let mut fresh = connect(&place, target.sni.as_deref(), offer(request)).await?;
+    let mut fresh = connect(&place, target.sni.as_deref(), offer(request), &work.options.route).await?;
     let answer = exchange(&mut fresh.connection, request, &work.options, begun).await?;
     if answer.keep {
         *server = Some(fresh);

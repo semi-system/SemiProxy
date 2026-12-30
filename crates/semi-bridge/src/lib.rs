@@ -17,6 +17,7 @@ use semi_core::intruder::payloads::{PayloadSet, Source};
 use semi_core::intruder::runner::{self, AttackInfo, Config, Phase, ResultColumn, ResultRow};
 use semi_core::intruder::template;
 use semi_core::proxy::intercept::{Held, InterceptConfig, Verdict};
+use semi_core::proxy::upstream::{Upstream, UpstreamKind};
 use semi_core::repeater::Tab;
 use semi_core::replace::Rules;
 use semi_core::sample;
@@ -164,6 +165,18 @@ mod ffi {
         port: u16,
         /// Empty if it does.
         error: String,
+    }
+
+    /// Another proxy on the way to the servers.
+    struct UpstreamItem {
+        /// Empty if there is none.
+        host: String,
+        port: u16,
+        socks: bool,
+        user: String,
+        password: String,
+        /// Hosts that are reached without it.
+        except: Vec<String>,
     }
 
     struct BrowserItem {
@@ -332,6 +345,7 @@ mod ffi {
         fn copy_as_curl(self: &Core, id: u64) -> Result<String>;
         fn listen(self: &Core, addresses: Vec<String>) -> Result<()>;
         fn set_passthrough(self: &Core, hosts: Vec<String>);
+        fn set_servers(self: &Core, http2: bool, upstream: UpstreamItem);
         fn set_body_limit(self: &Core, bytes: u64);
         fn new_project(self: &Core) -> u64;
         fn open_project(self: &Core, path: &str) -> u64;
@@ -421,7 +435,7 @@ mod ffi {
 use ffi::{
     AttackItem, BrowserItem, CodecItem, ColumnItem, DifferenceItem, EntryItem, EventItem, EventKind, FilterItem, HeldItem, InterceptItem,
     IntruderItem, ListenItem, PhaseItem, RedirectItem, ResultColumnItem, ResultItem, RowItem, ScopeItem, SendItem, SiteItem, SpanItem,
-    StateItem, TabItem, TableItem, TargetItem,
+    StateItem, TabItem, TableItem, TargetItem, UpstreamItem,
 };
 
 struct Waker(UniquePtr<ffi::UiWaker>);
@@ -534,6 +548,13 @@ impl Core {
             self.0.listen(addresses.iter().map(parse).collect::<Result<_, _>>()?);
             Ok::<_, String>(())
         })
+    }
+
+    fn set_servers(&self, http2: bool, upstream: UpstreamItem) {
+        let UpstreamItem { host, port, socks, user, password, except } = upstream;
+        let kind = if socks { UpstreamKind::Socks5 } else { UpstreamKind::Http };
+        let route = (!host.is_empty()).then(|| Arc::new(Upstream { kind, host, port, user, password, except }));
+        let _ = guard(|| self.0.set_servers(http2, route));
     }
 
     fn set_passthrough(&self, hosts: Vec<String>) {

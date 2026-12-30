@@ -5,6 +5,7 @@ pub(crate) mod connect;
 pub(crate) mod http;
 pub mod intercept;
 mod tunnel;
+pub mod upstream;
 
 use std::io;
 use std::net::SocketAddr;
@@ -17,6 +18,7 @@ use tokio::sync::watch;
 use tokio::task::{JoinHandle, JoinSet};
 
 use self::intercept::Interceptor;
+use self::upstream::{Forward, Route};
 use crate::ca::CertAuthority;
 use crate::http2::{Trouble, in_chunks};
 use crate::store::Store;
@@ -28,11 +30,13 @@ pub struct ProxyConfig {
     pub passthrough: Vec<String>,
     /// Whether HTTP/2 is spoken with those that can.
     pub http2: bool,
+    /// Through this the servers are reached.
+    pub upstream: Route,
 }
 
 impl Default for ProxyConfig {
     fn default() -> ProxyConfig {
-        ProxyConfig { listen: Vec::new(), passthrough: Vec::new(), http2: true }
+        ProxyConfig { listen: Vec::new(), passthrough: Vec::new(), http2: true, upstream: None }
     }
 }
 
@@ -80,6 +84,13 @@ pub(crate) struct Context {
     interceptor: Arc<Interceptor>,
     passthrough: RwLock<Vec<String>>,
     http2: AtomicBool,
+    upstream: RwLock<Route>,
+}
+
+impl Context {
+    fn route(&self) -> Route {
+        self.upstream.read().unwrap_or_else(PoisonError::into_inner).clone()
+    }
 }
 
 pub(crate) trait Stream: AsyncRead + AsyncWrite + Unpin + Send {}
@@ -91,11 +102,13 @@ pub(crate) struct Connection {
     pub(crate) buffer: Vec<u8>,
     /// Set if it is a stream of HTTP/2, where bodies always are in chunks. What went wrong with it can be read here.
     pub(crate) http2: Option<Trouble>,
+    /// Set if another proxy reads every request.
+    pub(crate) forward: Option<Forward>,
 }
 
 impl Connection {
     fn new(stream: impl Stream + 'static) -> Connection {
-        Connection { stream: Box::new(stream), buffer: Vec::new(), http2: None }
+        Connection { stream: Box::new(stream), buffer: Vec::new(), http2: None, forward: None }
     }
 
     /// Why it has closed, if that is known.
@@ -103,9 +116,15 @@ impl Connection {
         self.http2.as_ref()?.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
-    /// A message as it has to be written to it.
+    /// A head as it has to be written to it.
+    pub(crate) fn head(&self, head: &[u8]) -> Vec<u8> {
+        self.forward.as_ref().map_or_else(|| head.to_vec(), |forward| forward.dress(head))
+    }
+
+    /// The same for a whole message.
     pub(crate) fn message(&self, head: &[u8], body: &[u8]) -> Vec<u8> {
-        if self.http2.is_some() { [head, &in_chunks(body)].concat() } else { [head, body].concat() }
+        let head = self.head(head);
+        if self.http2.is_some() { [head, in_chunks(body)].concat() } else { [&head, body].concat() }
     }
 }
 
@@ -119,6 +138,7 @@ impl Proxy {
             interceptor,
             passthrough: RwLock::new(config.passthrough),
             http2: AtomicBool::new(config.http2),
+            upstream: RwLock::new(config.upstream),
         });
         let mut proxy = Proxy { context, listeners: Vec::new(), retired: Vec::new() };
         let results = proxy.listen(config.listen).await;
@@ -173,6 +193,10 @@ impl Proxy {
 
     pub fn set_http2(&self, on: bool) {
         self.context.http2.store(on, Ordering::Relaxed);
+    }
+
+    pub fn set_upstream(&self, route: Route) {
+        *self.context.upstream.write().unwrap_or_else(PoisonError::into_inner) = route;
     }
 
     /// Ends every connection. What was running is kept as aborted.

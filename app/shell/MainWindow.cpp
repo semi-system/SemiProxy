@@ -192,6 +192,7 @@ void MainWindow::applySettings(const AppSettings &settings)
     m_settings = settings;
     m_core->setBodyLimit(quint64(settings.bodyLimitMb) << 20);
     m_core->setPassthrough(settings.passthrough);
+    m_core->setServers(settings.http2, settings.upstream);
     m_banners->remove(u"listening"_s);
     if (const QString error = m_core->listen(settings.listeners); !error.isEmpty())
         m_banners->show(u"listening"_s, error, {{tr("Change port"), [this] { openSettings(); }}});

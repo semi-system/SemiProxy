@@ -18,6 +18,9 @@
 #include <QTableView>
 #include <QTcpServer>
 #include <QTemporaryDir>
+#include <QComboBox>
+#include <QDialogButtonBox>
+#include <QLineEdit>
 #include <QtTest>
 
 using namespace Qt::StringLiterals;
@@ -223,11 +226,18 @@ private slots:
         settings.listeners = {u"127.0.0.1:8081"_s, u"[::1]:9090"_s};
         settings.passthrough = {u"*.bank.example"_s, u"example.test"_s};
         settings.bodyLimitMb = 250;
+        settings.http2 = false;
+        settings.upstream = {true, u"proxy.test"_s, 1080, u"ada"_s, u"secret"_s, {u"localhost"_s, u"*.test"_s}};
         settings.browser = u"/usr/bin/chromium"_s;
         SettingsDialog dialog(m_core.get(), settings);
         QCOMPARE(dialog.settings(), settings);
         dialog.settings().save();
         QCOMPARE(AppSettings::load(), settings);
+        dialog.findChild<QLineEdit *>(u"upstreamHost"_s)->clear();
+        QVERIFY(!dialog.findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Save)->isEnabled());
+        dialog.findChild<QComboBox *>(u"upstreamKind"_s)->setCurrentIndex(0);
+        QVERIFY(dialog.findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Save)->isEnabled());
+        QCOMPARE(dialog.settings().upstream, UpstreamProxy());
         QCOMPARE(AppSettings().listeners, QStringList{u"127.0.0.1:8080"_s});
         QCOMPARE(AppSettings().bodyLimitMb, 100);
     }
@@ -272,6 +282,7 @@ private slots:
             AppSettings settings;
             settings.listeners = {u"127.0.0.1:8080"_s, u"0.0.0.0:8081"_s};
             settings.passthrough = {u"*.bank.example"_s};
+            settings.upstream.host = u"proxy.example.com"_s;
             SettingsDialog dialog(m_core.get(), settings);
             dialog.show();
             QVERIFY(dialog.grab().save(folder + u"/settings-"_s + name + u".png"_s));

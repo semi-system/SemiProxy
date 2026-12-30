@@ -3,12 +3,15 @@
 #include "CoreClient.h"
 #include "Tokens.h"
 
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QFileDialog>
+#include <QFormLayout>
 #include <QHBoxLayout>
 #include <QHostAddress>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
@@ -29,7 +32,10 @@ static QLabel *plain(const QString &text)
 
 SettingsDialog::SettingsDialog(const CoreClient *core, const AppSettings &settings, QWidget *parent)
     : QDialog(parent), m_core(core), m_settings(settings), m_accepted(AppSettings::load().listeners), m_listeners(new QVBoxLayout), m_passthrough(new QPlainTextEdit),
-      m_browser(new QComboBox), m_bodyLimit(new QSpinBox)
+      m_browser(new QComboBox), m_bodyLimit(new QSpinBox), m_http2(new QCheckBox(tr("Speak HTTP/2 with servers that can"))),
+      m_upstreamKind(new QComboBox), m_upstreamHost(new QLineEdit), m_upstreamUser(new QLineEdit), m_upstreamPassword(new QLineEdit),
+      m_upstreamExcept(new QLineEdit), m_upstreamPort(new QSpinBox),
+      m_buttons(new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel))
 {
     setWindowTitle(tr("Settings"));
     resize(620, 660);
@@ -94,6 +100,50 @@ SettingsDialog::SettingsDialog(const CoreClient *core, const AppSettings &settin
     m_passthrough->setFixedHeight(90);
     all->addWidget(m_passthrough);
 
+    section(tr("Servers"), tr("Without HTTP/2 everything goes with HTTP/1.1, which nearly all servers know."));
+    m_http2->setChecked(settings.http2);
+    all->addWidget(m_http2);
+
+    section(tr("Upstream proxy"), tr("Another proxy that the servers are reached through, by the proxy, Repeater and Intruder. Its password is kept in the "
+                                     "settings of this computer, and is not encrypted."));
+    m_upstreamKind->setObjectName(u"upstreamKind"_s);
+    m_upstreamKind->addItems({tr("None"), tr("HTTP"), tr("SOCKS5")});
+    m_upstreamHost->setObjectName(u"upstreamHost"_s);
+    m_upstreamHost->setText(settings.upstream.host);
+    m_upstreamHost->setPlaceholderText(tr("proxy.example.com"));
+    m_upstreamPort->setRange(1, 65535);
+    m_upstreamPort->setValue(settings.upstream.port);
+    m_upstreamPort->setPrefix(tr("Port "));
+    m_upstreamPort->setGroupSeparatorShown(false);
+    m_upstreamUser->setText(settings.upstream.user);
+    m_upstreamUser->setPlaceholderText(tr("Only if it asks for one"));
+    m_upstreamPassword->setText(settings.upstream.password);
+    m_upstreamPassword->setEchoMode(QLineEdit::Password);
+    m_upstreamExcept->setText(settings.upstream.except.join(u", "_s));
+    m_upstreamExcept->setPlaceholderText(tr("localhost, *.internal.example"));
+    auto *where = new QHBoxLayout;
+    where->addWidget(m_upstreamHost, 1);
+    where->addWidget(m_upstreamPort);
+    auto *form = new QFormLayout;
+    form->setVerticalSpacing(6);
+    form->addRow(tr("Kind"), m_upstreamKind);
+    form->addRow(tr("Address"), where);
+    form->addRow(tr("User name"), m_upstreamUser);
+    form->addRow(tr("Password"), m_upstreamPassword);
+    form->addRow(tr("Not for"), m_upstreamExcept);
+    all->addLayout(form);
+    const auto check = [this, form, where] {
+        const bool used = m_upstreamKind->currentIndex() > 0;
+        form->setRowVisible(where, used);
+        for (QLineEdit *edit : {m_upstreamUser, m_upstreamPassword, m_upstreamExcept})
+            form->setRowVisible(edit, used);
+        m_buttons->button(QDialogButtonBox::Save)->setEnabled(!used || !m_upstreamHost->text().trimmed().isEmpty());
+    };
+    connect(m_upstreamKind, &QComboBox::currentIndexChanged, this, check);
+    connect(m_upstreamHost, &QLineEdit::textChanged, this, check);
+    m_upstreamKind->setCurrentIndex(settings.upstream.host.isEmpty() ? 0 : settings.upstream.socks ? 2 : 1);
+    check();
+
     section(tr("Storage"), tr("Longer bodies are passed on completely, but only their start is kept in the project."));
     m_bodyLimit->setRange(1, 900);
     m_bodyLimit->setSuffix(tr(" MB for each body"));
@@ -105,16 +155,15 @@ SettingsDialog::SettingsDialog(const CoreClient *core, const AppSettings &settin
     area->setWidget(content);
     area->setWidgetResizable(true);
     area->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel);
-    buttons->button(QDialogButtonBox::Save)->setProperty("primary", true);
-    buttons->setContentsMargins(20, 10, 20, 12);
-    connect(buttons, &QDialogButtonBox::accepted, this, &SettingsDialog::accept);
-    connect(buttons, &QDialogButtonBox::rejected, this, &SettingsDialog::reject);
+    m_buttons->button(QDialogButtonBox::Save)->setProperty("primary", true);
+    m_buttons->setContentsMargins(20, 10, 20, 12);
+    connect(m_buttons, &QDialogButtonBox::accepted, this, &SettingsDialog::accept);
+    connect(m_buttons, &QDialogButtonBox::rejected, this, &SettingsDialog::reject);
     auto *outside = new QVBoxLayout(this);
     outside->setContentsMargins(0, 0, 0, 0);
     outside->setSpacing(0);
     outside->addWidget(area, 1);
-    outside->addWidget(buttons);
+    outside->addWidget(m_buttons);
 }
 
 void SettingsDialog::addListener(const QString &address, int port)
@@ -162,6 +211,19 @@ AppSettings SettingsDialog::settings() const
     for (const QString &line : m_passthrough->toPlainText().split(u'\n')) {
         if (const QString host = line.trimmed(); !host.isEmpty())
             settings.passthrough << host;
+    }
+    settings.http2 = m_http2->isChecked();
+    settings.upstream = {};
+    if (m_upstreamKind->currentIndex() > 0) {
+        settings.upstream.socks = m_upstreamKind->currentIndex() == 2;
+        settings.upstream.host = m_upstreamHost->text().trimmed();
+        settings.upstream.port = quint16(m_upstreamPort->value());
+        settings.upstream.user = m_upstreamUser->text();
+        settings.upstream.password = m_upstreamPassword->text();
+        for (const QString &host : m_upstreamExcept->text().split(u',')) {
+            if (!host.trimmed().isEmpty())
+                settings.upstream.except << host.trimmed();
+        }
     }
     settings.browser = m_browser->currentData().toString();
     settings.bodyLimitMb = m_bodyLimit->value();

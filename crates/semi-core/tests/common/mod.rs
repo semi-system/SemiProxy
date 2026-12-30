@@ -31,8 +31,8 @@ impl Setup {
         let ca = Arc::new(CertAuthority::load_or_create(folder.path()).unwrap());
         let config = ProxyConfig {
             listen: vec!["127.0.0.1:0".parse().unwrap()],
-            http2: true,
             passthrough: passthrough.iter().map(|host| (*host).to_owned()).collect(),
+            ..ProxyConfig::default()
         };
         let interceptor = Arc::new(Interceptor::default());
         let services = Services { store: store.clone(), ca: ca.clone(), interceptor: interceptor.clone() };

@@ -104,6 +104,7 @@ public:
     QString listen(const QStringList &addresses);
     QList<Listener> listeners() const { return m_listeners; }
     void setPassthrough(const QStringList &hosts);
+    void setServers(bool http2, const UpstreamProxy &upstream);
     void setBodyLimit(quint64 bytes);
 
     quint64 newProject();

@@ -25,6 +25,7 @@ use crate::intruder::payloads::{PayloadSet, Source};
 use crate::intruder::runner::{self, AttackInfo, Config, Phase, Progress, ResultColumn, ResultRow};
 use crate::intruder::template::auto_mark;
 use crate::proxy::intercept::Interceptor;
+use crate::proxy::upstream::Route;
 use crate::proxy::{ListenResult, Proxy, ProxyConfig, Services};
 use crate::repeater::{self, Entry, Tab};
 use crate::replace::Rules;
@@ -244,6 +245,22 @@ impl Engine {
         });
     }
 
+    /// How servers are spoken to from now on, by the proxy and by everybody else.
+    pub fn set_servers(&self, http2: bool, upstream: Route) {
+        {
+            let mut config = locked(&self.shared.config);
+            config.http2 = http2;
+            config.upstream.clone_from(&upstream);
+        }
+        let shared = self.shared.clone();
+        self.shared.handle.spawn(async move {
+            if let Some(proxy) = &*shared.proxy.lock().await {
+                proxy.set_http2(http2);
+                proxy.set_upstream(upstream);
+            }
+        });
+    }
+
     pub fn set_body_limit(&self, bytes: u64) {
         self.shared.body_limit.store(bytes, Ordering::Relaxed);
         self.store().set_body_limit(bytes);
@@ -342,9 +359,10 @@ impl Engine {
         locked(&self.shared.attacks).insert(id, attack.clone());
         attack.clone().keep_view(id, &self.shared);
         let (scope, config, shared) = (store.scope(), config.clone(), self.shared.clone());
+        let route = locked(&self.shared.config).upstream.clone();
         let task = self.shared.handle.spawn(async move {
             let told = attack.clone();
-            let result = runner::run(store.clone(), id, config, scope, progress.clone(), move || told.dirty.notify_one()).await;
+            let result = runner::run(store.clone(), id, config, scope, route, progress.clone(), move || told.dirty.notify_one()).await;
             progress.ended.store(true, Ordering::Release);
             let problem = result.err().or_else(|| locked(&progress.problem).clone());
             let done = *progress.phase.borrow() == Phase::Done;
@@ -497,7 +515,8 @@ impl Engine {
     pub fn repeater_send(&self, tab: u64, target: &Target, request: &[u8], options: &SendOptions) {
         let (store, shared) = (self.store(), self.shared.clone());
         let (target, request) = (target.clone(), request.to_vec());
-        let options = SendOptions { body_limit: shared.body_limit.load(Ordering::Relaxed), ..options.clone() };
+        let route = locked(&shared.config).upstream.clone();
+        let options = SendOptions { body_limit: shared.body_limit.load(Ordering::Relaxed), route, ..options.clone() };
         let task = self.shared.handle.spawn(async move {
             let begun = Instant::now();
             let result = send(&target, &request, &options, &store.scope()).await;

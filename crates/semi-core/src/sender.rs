@@ -10,6 +10,7 @@ use tokio::time::timeout;
 
 use crate::proxy::Connection;
 use crate::proxy::connect::{Place, Server, connect};
+use crate::proxy::upstream::Route;
 use crate::scope::Scope;
 use crate::store::DEFAULT_BODY_LIMIT;
 use crate::tls::{Offer, TlsInfo};
@@ -52,6 +53,8 @@ pub struct SendOptions {
     /// How long nothing may come.
     pub timeout: Duration,
     pub body_limit: u64,
+    /// The way to the server.
+    pub route: Route,
 }
 
 impl Default for SendOptions {
@@ -62,6 +65,7 @@ impl Default for SendOptions {
             redirects: Redirects::Never,
             timeout: Duration::from_secs(60),
             body_limit: DEFAULT_BODY_LIMIT,
+            route: None,
         }
     }
 }
@@ -119,7 +123,7 @@ pub(crate) fn offer(request: &[u8]) -> Offer {
 async fn send_once(target: &Target, request: Vec<u8>, options: &SendOptions) -> Result<Sent, String> {
     let begun = Instant::now();
     let place = Place { host: target.host.clone(), port: target.port, tls: target.tls };
-    let Server { mut connection, ip, tls, .. } = connect(&place, target.sni.as_deref(), offer(&request)).await?;
+    let Server { mut connection, ip, tls, .. } = connect(&place, target.sni.as_deref(), offer(&request), &options.route).await?;
     let answer = exchange(&mut connection, &request, options, begun).await?;
     Ok(Sent {
         request,
@@ -152,12 +156,8 @@ pub(crate) struct Answer {
 /// One request and its answer on a connection that is open.
 pub(crate) async fn exchange(connection: &mut Connection, request: &[u8], options: &SendOptions, begun: Instant) -> Result<Answer, String> {
     let http2 = connection.http2.clone();
-    let ready = if http2.is_some() {
-        let (head, body) = message_parts(request);
-        connection.message(head, body)
-    } else {
-        request.to_vec()
-    };
+    let (head, body) = message_parts(request);
+    let ready = connection.message(head, body);
     let Connection { stream, buffer, .. } = connection;
     let (mut read, mut write) = split(stream);
     let sending = async {

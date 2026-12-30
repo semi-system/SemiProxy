@@ -177,7 +177,8 @@ pub(crate) async fn serve(context: Arc<Context>, mut client: Connection, via: Vi
             Via::Tunnel(place) | Via::Stream(_, place) => (place.clone(), head),
             Via::Proxy => match parse_target(target) {
                 Some((place, path)) => {
-                    let head = head.with_target(&path).without_header("Proxy-Connection");
+                    // These are for the proxy, and one of them has a password.
+                    let head = head.with_target(&path).without_header("Proxy-Connection").without_header("Proxy-Authorization");
                     (place, head)
                 }
                 None => {
@@ -229,7 +230,7 @@ pub(crate) async fn serve(context: Arc<Context>, mut client: Connection, via: Vi
             }
             let mut server = match (waiting, &via) {
                 (Some(server), _) => server,
-                (None, Via::Stream(shared, _)) => match shared.server().await {
+                (None, Via::Stream(shared, _)) => match shared.server(&context.route()).await {
                     Ok((server, was_there)) => {
                         // Once is enough: what is refused again will be refused the next time as well.
                         reused &= was_there;
@@ -239,7 +240,7 @@ pub(crate) async fn serve(context: Arc<Context>, mut client: Connection, via: Vi
                 },
                 (None, _) => {
                     reused = false;
-                    match connect(&place, None, Offer::Http1).await {
+                    match connect(&place, None, Offer::Http1, &context.route()).await {
                         Ok(server) => server,
                         Err(reason) => break Err((State::Failed, reason)),
                     }
@@ -578,7 +579,7 @@ async fn relay(
     let first = match &outgoing.body {
         Body::Ready(body) => server.message(&outgoing.raw, body),
         Body::Coming(Framing::Empty) => server.message(&outgoing.raw, &[]),
-        Body::Coming(_) => outgoing.raw.clone(),
+        Body::Coming(_) => server.head(&outgoing.raw),
     };
     let to_client = client.http2.is_some();
     let (mut client_read, mut client_write) = split(&mut client.stream);

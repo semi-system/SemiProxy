@@ -96,6 +96,18 @@ struct ReplaceRule
     bool operator==(const ReplaceRule &) const = default;
 };
 
+// Another proxy on the way to the servers. There is none without a host.
+struct UpstreamProxy
+{
+    bool socks = false; // SOCKS5, and otherwise HTTP
+    QString host;
+    quint16 port = 8080;
+    QString user, password;
+    QStringList except; // hosts that are reached without it
+
+    bool operator==(const UpstreamProxy &) const = default;
+};
+
 // Where a request goes, whatever it says itself.
 struct Target
 {

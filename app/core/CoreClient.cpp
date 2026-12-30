@@ -654,6 +654,11 @@ QString CoreClient::listen(const QStringList &addresses)
     return attempt([&] { d->core->listen(list(addresses)); });
 }
 
+void CoreClient::setServers(bool http2, const UpstreamProxy &upstream)
+{
+    d->core->set_servers(http2, {text(upstream.host), upstream.port, upstream.socks, text(upstream.user), text(upstream.password), list(upstream.except)});
+}
+
 void CoreClient::setPassthrough(const QStringList &hosts)
 {
     d->core->set_passthrough(list(hosts));

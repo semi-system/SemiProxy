@@ -16,6 +16,7 @@ use tokio_openssl::SslStream;
 use super::client_hello::{self, Hello};
 use super::connect::{Place, Shared, connect, connect_tcp};
 use super::http::{Record, Via, copy_both, parse_authority, read_more, refuse, serve};
+use super::upstream::names;
 use super::{Connection, Context, Stream};
 use crate::http2;
 use crate::store::State;
@@ -40,7 +41,7 @@ async fn run(context: Arc<Context>, mut client: Connection, head: Head) {
     let mut place = Place { host, port, tls: false };
     if is_passed_through(&context, &place.host) {
         // Before it is confirmed, so that the client learns if it does not work.
-        match connect_tcp(&place.host, place.port).await {
+        match connect_tcp(&place.host, place.port, &context.route()).await {
             Ok(server) => {
                 if confirm(&mut client).await {
                     copy_both(&mut client, &mut Connection::new(server)).await;
@@ -60,7 +61,7 @@ async fn run(context: Arc<Context>, mut client: Connection, head: Head) {
         match timeout(PATIENCE, read_more(&mut client.stream, &mut client.buffer)).await {
             Ok(0) => return, // It only wanted to be connected already, as browsers often do.
             Ok(_) => {}
-            Err(_) => match first_to_speak(&mut client, &place).await {
+            Err(_) => match first_to_speak(&context, &mut client, &place).await {
                 Speaker::Client => {}
                 Speaker::Nobody => return,
                 Speaker::Server(mut server) => {
@@ -77,7 +78,7 @@ async fn run(context: Arc<Context>, mut client: Connection, head: Head) {
             // The client gets what the server speaks, so that both sides always speak the same.
             let http2 = context.http2.load(Ordering::Relaxed) && wants_http2(&mut client).await;
             // If it cannot be reached, the client is told once it has asked for something.
-            let server = if http2 { connect(&place, None, Offer::Both).await.ok() } else { None };
+            let server = if http2 { connect(&place, None, Offer::Both, &context.route()).await.ok() } else { None };
             let http2 = server.as_ref().is_some_and(|server| server.session.is_some());
             match accept(&context, client, &place.host, http2).await {
                 Ok((client, true)) if let Some(server) = server => {
@@ -92,7 +93,7 @@ async fn run(context: Arc<Context>, mut client: Connection, head: Head) {
         Some(b'A'..=b'Z') => serve(context, client, Via::Tunnel(place), None).await,
         _ => {
             let record = Record::begin(&context.store, &place, &head).await;
-            match connect_tcp(&place.host, place.port).await {
+            match connect_tcp(&place.host, place.port, &context.route()).await {
                 Ok(server) => {
                     copy_both(&mut client, &mut Connection::new(server)).await;
                     record.end(State::Done, None).await;
@@ -125,9 +126,9 @@ enum Speaker {
 }
 
 /// A client may just be slow, so its silence alone does not tell anything about the protocol.
-async fn first_to_speak(client: &mut Connection, place: &Place) -> Speaker {
+async fn first_to_speak(context: &Context, client: &mut Connection, place: &Place) -> Speaker {
     // If the server cannot be reached, the client learns that once it has said what it wants.
-    let mut server = connect_tcp(&place.host, place.port).await.ok().map(Connection::new);
+    let mut server = connect_tcp(&place.host, place.port, &context.route()).await.ok().map(Connection::new);
     let answer = async {
         if let Some(server) = &mut server
             && read_more(&mut server.stream, &mut server.buffer).await > 0
@@ -150,14 +151,7 @@ async fn first_to_speak(client: &mut Connection, place: &Place) -> Speaker {
 }
 
 fn is_passed_through(context: &Context, host: &str) -> bool {
-    let hosts = context.passthrough.read().unwrap_or_else(PoisonError::into_inner);
-    hosts.iter().any(|entry| match entry.strip_prefix("*.") {
-        Some(parent) => {
-            let start = host.len().checked_sub(parent.len() + 1);
-            start.and_then(|start| host.get(start..)).is_some_and(|end| end.starts_with('.') && end[1..].eq_ignore_ascii_case(parent))
-        }
-        None => entry.eq_ignore_ascii_case(host),
-    })
+    names(&context.passthrough.read().unwrap_or_else(PoisonError::into_inner), host)
 }
 
 async fn confirm(client: &mut Connection) -> bool {

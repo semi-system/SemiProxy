@@ -8,6 +8,7 @@ use tokio::sync::Mutex;
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
+use super::upstream::{Forward, Route, Upstream, UpstreamKind, on_the_way};
 use super::{Connection, Stream};
 use crate::http2::Session;
 use crate::tls::{CONNECT_TIMEOUT, Offer, TlsError, TlsInfo, connect_tls_as};
@@ -46,9 +47,18 @@ pub(crate) struct Server {
 }
 
 /// `sni` is the name in the TLS handshake if it is not the host, or empty for none.
-pub(crate) async fn connect(place: &Place, sni: Option<&str>, offer: Offer) -> Result<Server, String> {
-    let stream = connect_tcp(&place.host, place.port).await?;
-    let ip = stream.peer_addr().map_or(String::new(), |addr| addr.ip().to_canonical().to_string());
+pub(crate) async fn connect(place: &Place, sni: Option<&str>, offer: Offer, route: &Route) -> Result<Server, String> {
+    // Without TLS a proxy for HTTP is not asked for a connection, which many only allow for HTTPS, but for every address.
+    let forward = on_the_way(route, &place.host)
+        .filter(|upstream| upstream.kind == UpstreamKind::Http && !place.tls && offer != Offer::Http2)
+        .map(|upstream| (upstream, Forward::new(upstream, format!("http://{}", place.authority()))));
+    let stream = match &forward {
+        Some((upstream, _)) => reach(upstream).await?,
+        None => connect_tcp(&place.host, place.port, route).await?,
+    };
+    // Nobody knows the address of what is behind another proxy.
+    let direct = on_the_way(route, &place.host).is_none();
+    let ip = stream.peer_addr().ok().filter(|_| direct).map_or(String::new(), |addr| addr.ip().to_canonical().to_string());
     let (stream, tls): (Box<dyn Stream>, _) = if place.tls {
         let secured = connect_tls_as(stream, sni.unwrap_or(&place.host), offer).await;
         let (stream, info) = secured.map_err(|error| match error {
@@ -69,7 +79,13 @@ pub(crate) async fn connect(place: &Place, sni: Option<&str>, offer: Offer) -> R
         let session = Session::begin(stream, place.authority(), place.tls).await?;
         return Ok(Server { connection: session.open(), place, ip, tls, session: Some(session) });
     }
-    Ok(Server { connection: Connection { stream, buffer: Vec::new(), http2: None }, place, ip, tls, session: None })
+    Ok(Server {
+        connection: Connection { stream, buffer: Vec::new(), http2: None, forward: forward.map(|(_, forward)| forward) },
+        place,
+        ip,
+        tls,
+        session: None,
+    })
 }
 
 const NO_HTTP2: &str = "The server does not speak HTTP/2. Change HTTP/2 in the first line to HTTP/1.1 to send it with that";
@@ -93,7 +109,7 @@ impl Shared {
     }
 
     /// Something to send a request on, and whether it was there already. If it was closed, there is a new one.
-    pub async fn server(&self) -> Result<(Server, bool), String> {
+    pub async fn server(&self, route: &Route) -> Result<(Server, bool), String> {
         let mut server = self.server.lock().await;
         let reused = match &*server {
             Some(known) => known.session.is_open().await,
@@ -101,7 +117,7 @@ impl Shared {
         };
         if !reused {
             *server = None;
-            let Server { ip, tls, session, .. } = connect(&self.place, None, Offer::Http2).await?;
+            let Server { ip, tls, session, .. } = connect(&self.place, None, Offer::Http2, route).await?;
             *server = session.map(|session| Known { session, ip, tls });
         }
         let Some(Known { session, ip, tls }) = &*server else { return Err(NO_HTTP2.into()) };
@@ -110,7 +126,22 @@ impl Shared {
     }
 }
 
-pub(crate) async fn connect_tcp(host: &str, port: u16) -> Result<TcpStream, String> {
+/// A connection to a server, whatever is on the way.
+pub(crate) async fn connect_tcp(host: &str, port: u16, route: &Route) -> Result<TcpStream, String> {
+    let Some(upstream) = on_the_way(route, host) else { return dial(host, port).await };
+    let mut stream = reach(upstream).await?;
+    match timeout(CONNECT_TIMEOUT, upstream.open(&mut stream, host, port)).await {
+        Ok(opened) => opened.map(|()| stream),
+        Err(_) => Err(format!("The upstream proxy {}:{} did not answer", upstream.host, upstream.port)),
+    }
+}
+
+async fn reach(upstream: &Upstream) -> Result<TcpStream, String> {
+    let dialed = dial(&upstream.host, upstream.port).await;
+    dialed.map_err(|why| format!("The upstream proxy {}:{} cannot be reached. {why}", upstream.host, upstream.port))
+}
+
+async fn dial(host: &str, port: u16) -> Result<TcpStream, String> {
     match timeout(CONNECT_TIMEOUT, first_that_answers(host, port)).await {
         Ok(Ok(stream)) => {
             let _ = stream.set_nodelay(true);

@@ -70,7 +70,7 @@ impl Session {
         let (near, far) = duplex(INSIDE);
         let trouble = Trouble::default();
         tokio::spawn(run(self.clone(), far, trouble.clone()));
-        Connection { stream: Box::new(near), buffer: Vec::new(), http2: Some(trouble) }
+        Connection { stream: Box::new(near), buffer: Vec::new(), http2: Some(trouble), forward: None }
     }
 }
 
@@ -231,7 +231,7 @@ pub(crate) async fn serve<Handler: Future<Output = ()> + Send + 'static>(stream:
             next = connection.accept() => match next {
                 Some(Ok((request, respond))) => {
                     let (near, far) = duplex(INSIDE);
-                    let near = Connection { stream: Box::new(near), buffer: Vec::new(), http2: Some(Trouble::default()) };
+                    let near = Connection { stream: Box::new(near), buffer: Vec::new(), http2: Some(Trouble::default()), forward: None };
                     let handled = handle(near);
                     streams.spawn(async move {
                         tokio::join!(handled, exchange(request, respond, far));

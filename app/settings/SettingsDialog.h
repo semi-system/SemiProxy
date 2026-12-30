@@ -5,7 +5,10 @@
 #include <QDialog>
 
 class CoreClient;
+class QCheckBox;
 class QComboBox;
+class QDialogButtonBox;
+class QLineEdit;
 class QPlainTextEdit;
 class QSpinBox;
 class QVBoxLayout;
@@ -31,4 +34,9 @@ private:
     QPlainTextEdit *m_passthrough;
     QComboBox *m_browser;
     QSpinBox *m_bodyLimit;
+    QCheckBox *m_http2;
+    QComboBox *m_upstreamKind;
+    QLineEdit *m_upstreamHost, *m_upstreamUser, *m_upstreamPassword, *m_upstreamExcept;
+    QSpinBox *m_upstreamPort;
+    QDialogButtonBox *m_buttons;
 };
