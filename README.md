@@ -11,7 +11,7 @@ Only use it on systems that are yours or that you are allowed to test.
 ## What works
 
 - A proxy for HTTP/1.1, HTTP/2 and HTTPS, from TLS 1.0 on. With HTTP/1.1 every byte of a message is kept as it was sent.
-- **Open browser** starts the Edge, Chrome, Chromium or Brave that you have, with a profile of its own that goes through the proxy. Nothing has to be installed or set up.
+- **Open browser** starts the Edge, Chrome, Chromium or Brave that you have, with a profile of its own that goes through the proxy. Nothing has to be installed or set up. It does not sign in anywhere by itself, and has no SmartScreen, which would tell Microsoft every address that you test: use it for testing only.
 - A history that stays fast with a hundred thousand requests: words or regular expressions, also inside compressed bodies, by status and kind, with notes and colours.
 - **Intercept** holds requests, and responses if you like, until you have looked at them, changed them, or dropped them. The history keeps both versions.
 - **Repeater** sends a request again exactly as you have written it, however wrong it is, and remembers everything that was sent.

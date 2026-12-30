@@ -541,3 +541,27 @@ fn closing_does_not_leave_anything_running() {
     // `Setup` looks whether the engine is free now.
     assert!(begun.elapsed() < Duration::from_secs(2), "{:?}", begun.elapsed());
 }
+
+#[test]
+fn the_token_is_not_given_to_somebody_else() {
+    let folder = tempfile::tempdir().unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    // As a crash leaves it, and somebody else has the port.
+    std::fs::write(folder.path().join("mcp.json"), json!({ "port": listener.local_addr().unwrap().port(), "token": TOKEN }).to_string())
+        .unwrap();
+    let stranger = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut heard = Vec::new();
+        let mut part = [0; 4096];
+        while let Ok(size @ 1..) = stream.read(&mut part) {
+            heard.extend_from_slice(&part[..size]);
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nsure");
+        }
+        String::from_utf8(heard).unwrap()
+    });
+    let mut output = Vec::new();
+    bridge::run(folder.path(), &b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n"[..], &mut output).unwrap();
+    assert!(String::from_utf8(output).unwrap().contains("SemiProxy is not running"));
+    let heard = stranger.join().unwrap();
+    assert!(heard.starts_with("GET /proof") && !heard.contains(TOKEN), "{heard}");
+}

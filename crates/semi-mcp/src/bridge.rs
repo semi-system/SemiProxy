@@ -49,12 +49,28 @@ fn ask(file: &Path, message: &str) -> io::Result<String> {
     let token = place["token"].as_str().unwrap_or_default();
     let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port))?;
     stream.set_read_timeout(Some(Duration::from_secs(300)))?;
+    // After a crash somebody else may have the port. Whoever knows the token can show it without saying it, and only then gets it.
+    let question = crate::new_token();
+    stream.write_all(format!("GET /proof HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Question: {question}\r\n\r\n").as_bytes())?;
+    if read_answer(&mut stream)? != proof(token, &question) {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
     let head = format!(
         "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\n\
          Accept: application/json, text/event-stream\r\nContent-Length: {}\r\n\r\n",
         message.len()
     );
     stream.write_all(&[head.as_bytes(), message.as_bytes()].concat())?;
+    read_answer(&mut stream)
+}
+
+/// What only somebody with the token can tell.
+pub(crate) fn proof(token: &str, question: &str) -> String {
+    let sum = openssl::sha::sha256(format!("semiproxy proof\n{token}\n{question}\n{token}").as_bytes());
+    sum.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn read_answer(stream: &mut TcpStream) -> io::Result<String> {
     let mut answer = Vec::new();
     let mut part = [0; 64 * 1024];
     loop {

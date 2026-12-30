@@ -235,6 +235,8 @@ jobs:
               timeout 60 unpacked/SemiProxy/semiproxy --demo 1000 --data "$PWD/started" --theme $theme --scale $scale --screenshot pictures/$theme-$scale.png || status=$?
             done
           done
+          # With a real window, on a display that nobody sees.
+          QT_QPA_PLATFORM=xcb xvfb-run -a timeout 60 unpacked/SemiProxy/semiproxy --demo 1000 --data "$PWD/started" --screenshot pictures/x11.png || status=$?
           mv qt-away qt
           exit $status
 

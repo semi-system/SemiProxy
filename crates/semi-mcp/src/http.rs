@@ -9,6 +9,7 @@ use tokio::net::TcpStream;
 use tokio::sync::watch;
 use tokio::time::timeout;
 
+use crate::bridge;
 use crate::protocol::{Answer, Protocol};
 use crate::stopped;
 
@@ -27,6 +28,7 @@ pub(crate) async fn serve(mut stream: TcpStream, port: u16, token: Arc<str>, pro
         };
         let Ok(Some((head, body))) = request else { return };
         let (status, text) = match check(&head, port, &token) {
+            Err((status @ "200 OK", proof)) => (status, proof),
             Err((status, why)) => (status, format!(r#"{{"error":"{why}"}}"#)),
             // Whatever has begun ends by itself soon after the server is told to stop. Until then it uses the engine.
             Ok(()) => match protocol.answer(&head, &body).await {
@@ -73,24 +75,30 @@ async fn read(stream: &mut TcpStream, buffer: &mut Vec<u8>) -> Option<(Head, Vec
 }
 
 /// A page in a browser can send requests to this computer as well, and with a trick under the name of its own site.
-fn check(head: &Head, port: u16, token: &str) -> Result<(), (&'static str, &'static str)> {
+fn check(head: &Head, port: u16, token: &str) -> Result<(), (&'static str, String)> {
     let local = |authority: &str| {
         let host = authority.strip_suffix(&format!(":{port}")).unwrap_or(authority);
         matches!(host, "127.0.0.1" | "localhost" | "[::1]")
     };
     let text = |name| head.header(name).map(|value| String::from_utf8_lossy(value).to_ascii_lowercase());
     if text("Host").is_none_or(|host| !local(&host)) {
-        return Err(("403 Forbidden", "This is only for programs on this computer"));
+        return Err(("403 Forbidden", "This is only for programs on this computer".into()));
     }
     if let Some(origin) = text("Origin") {
         let host = origin.strip_prefix("http://").unwrap_or_default();
         // Tools with a page of their own run on this computer, on another port.
         let host = host.rsplit_once(':').map_or(host, |(host, _)| host);
         if !local(host) {
-            return Err(("403 Forbidden", "Websites have no access"));
+            return Err(("403 Forbidden", "Websites have no access".into()));
         }
     }
     let (method, target, _) = head.request().unwrap_or_default();
+    if method == b"GET" && target == b"/proof" {
+        return match text("X-Question").filter(|question| question.len() >= 32) {
+            Some(question) => Err(("200 OK", bridge::proof(token, &question))),
+            None => Err(("400 Bad Request", "A question is missing".into())),
+        };
+    }
     let given = head
         .header("Authorization")
         .and_then(|value| value.get(..7).filter(|kind| kind.eq_ignore_ascii_case(b"bearer ")).map(|_| &value[7..]));
@@ -99,13 +107,13 @@ fn check(head: &Head, port: u16, token: &str) -> Result<(), (&'static str, &'sta
         given.len() == token.len() && openssl::memcmp::eq(given, token.as_bytes())
     });
     if !fine {
-        return Err(("401 Unauthorized", "The token is missing or wrong. It is in the settings of SemiProxy"));
+        return Err(("401 Unauthorized", "The token is missing or wrong. It is in the settings of SemiProxy".into()));
     }
     if target.split(|&byte| byte == b'?').next() != Some(b"/mcp") {
-        return Err(("404 Not Found", "The address is /mcp"));
+        return Err(("404 Not Found", "The address is /mcp".into()));
     }
     if method != b"POST" {
-        return Err(("405 Method Not Allowed", "Only POST"));
+        return Err(("405 Method Not Allowed", "Only POST".into()));
     }
     Ok(())
 }

@@ -241,14 +241,11 @@ void SettingsDialog::makeAiSection(QVBoxLayout *all)
     const auto json = [](const QJsonObject &server) {
         return QString::fromUtf8(QJsonDocument(QJsonObject{{u"mcpServers"_s, QJsonObject{{u"semiproxy"_s, server}}}}).toJson());
     };
-    offer(tr("VS Code"), [](const AiAccess &ai) {
-        const QJsonObject server{{u"type"_s, u"http"_s}, {u"url"_s, ai.url()}, {u"headers"_s, QJsonObject{{u"Authorization"_s, u"Bearer "_s + ai.token}}}};
-        return QString::fromUtf8(QJsonDocument(QJsonObject{{u"servers"_s, QJsonObject{{u"semiproxy"_s, server}}}}).toJson());
+    offer(tr("VS Code, Cursor and others that take an address"), [json](const AiAccess &ai) {
+        return json({{u"type"_s, u"http"_s}, {u"url"_s, ai.url()}, {u"headers"_s, QJsonObject{{u"Authorization"_s, u"Bearer "_s + ai.token}}},
+                     {u"tools"_s, QJsonArray{u"*"_s}}});
     });
-    offer(tr("Programs that take an address"), [json](const AiAccess &ai) {
-        return json({{u"type"_s, u"http"_s}, {u"url"_s, ai.url()}, {u"headers"_s, QJsonObject{{u"Authorization"_s, u"Bearer "_s + ai.token}}}});
-    });
-    offer(tr("Programs that start a command"), [json](const AiAccess &) {
+    offer(tr("Others that start a command"), [json](const AiAccess &) {
         QJsonArray arguments{u"--mcp"_s};
         const QStringList own = QCoreApplication::arguments();
         if (const qsizetype data = own.indexOf(u"--data"_s); data > 0 && data + 1 < own.size())

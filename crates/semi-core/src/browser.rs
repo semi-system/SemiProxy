@@ -95,6 +95,9 @@ pub fn arguments(proxy: SocketAddr, profile: &Path, spki: &str) -> Vec<OsString>
     let quiet =
         ["--no-first-run", "--no-default-browser-check", "--disable-background-networking", "--disable-component-update", "--disable-sync"];
     list.extend(quiet.map(OsString::from));
+    // Edge would sign in with the account of Windows by itself, and what proves who the user is would be in the project. It would also
+    // tell Microsoft every address that is visited, which are often those of somebody else's site that is not public yet.
+    list.push("--disable-features=msImplicitSignin,msForceBrowserSignIn,msSmartScreenProtection".into());
     list
 }
 

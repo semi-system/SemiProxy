@@ -24,6 +24,7 @@ fn arguments_are_exact() {
             "--disable-background-networking",
             "--disable-component-update",
             "--disable-sync",
+            "--disable-features=msImplicitSignin,msForceBrowserSignIn,msSmartScreenProtection",
         ]
     );
 }
