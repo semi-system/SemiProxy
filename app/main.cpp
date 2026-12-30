@@ -5,6 +5,8 @@
 #include <QApplication>
 #include <QCommandLineParser>
 #include <QDir>
+#include <QFileInfo>
+#include <QIcon>
 #include <QMessageBox>
 #include <QSettings>
 #include <QStandardPaths>
@@ -29,6 +31,8 @@ int main(int argc, char *argv[])
     QApplication::setApplicationName(u"SemiProxy"_s);
     QApplication::setOrganizationName(u"semi-system"_s);
     QApplication::setApplicationVersion(QStringLiteral(APP_VERSION));
+    QApplication::setWindowIcon(QIcon(u":/icon/semiproxy.png"_s));
+    QGuiApplication::setDesktopFileName(u"semiproxy"_s);
 
     QCommandLineParser parser;
     parser.addHelpOption();
@@ -40,6 +44,7 @@ int main(int argc, char *argv[])
         {u"theme"_s, u"Start with graphite or paper."_s, u"name"_s},
         {u"demo"_s, u"Begin with so many made-up <rows>."_s, u"rows"_s},
     });
+    parser.addPositionalArgument(u"project"_s, u"A project to open."_s, u"[project]"_s);
     parser.process(app);
 
     if (parser.isSet(u"data"_s)) {
@@ -63,6 +68,8 @@ int main(int argc, char *argv[])
     MainWindow window(core.get());
     window.start();
     window.show();
+    if (const QStringList projects = parser.positionalArguments(); !projects.isEmpty())
+        window.openPath(QFileInfo(projects.first()).absoluteFilePath());
     if (parser.isSet(u"demo"_s)) {
         core->addSamples(parser.value(u"demo"_s).toInt());
         QTimer::singleShot(200, &window, [&] { window.findChild<QTableView *>()->selectRow(12); });

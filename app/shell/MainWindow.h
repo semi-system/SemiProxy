@@ -38,6 +38,7 @@ public:
     void start();
     void applySettings(const AppSettings &settings);
     void openBrowser();
+    void openPath(const QString &path); // a project
 
     void setProxyPage(ProxyTab tab, QWidget *page);
     void showTab(Tab tab);
@@ -68,7 +69,6 @@ private:
 
     void newProject();
     void openProject();
-    void openPath(const QString &path);
     void saveAs();
     // Runs it at once, or after the user has decided what happens to a project that is not saved, or never.
     void leaveProject(const std::function<void()> &then);

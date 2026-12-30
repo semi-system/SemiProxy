@@ -5,6 +5,7 @@ on:
   # What is cached here can be used by every pull request.
   push:
     branches: [main]
+    tags: ["v*"]
   workflow_dispatch:
 
 # A newer push makes the older run pointless, and minutes are limited.
@@ -184,7 +185,7 @@ jobs:
         run: |
           $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
           $env:QT_QPA_PLATFORM = "windows"
-          Expand-Archive package\SemiProxy-windows-x64.zip "$PWD\unpacked"
+          Expand-Archive (Get-Item package\*.zip) "$PWD\unpacked"
           foreach ($theme in "graphite", "paper") {
             foreach ($scale in "1.0", "1.5") {
               $picture = "$PWD\pictures\$theme-$scale.png"
@@ -195,10 +196,35 @@ jobs:
             }
           }
 
+      - name: The installer works, and leaves nothing behind
+        if: matrix.name == 'windows'
+        shell: pwsh
+        run: |
+          $setup = (Get-Item package\*-setup.exe).FullName
+          $folder = "$env:LOCALAPPDATA\Programs\SemiProxy"
+          Start-Process -Wait $setup -ArgumentList "/S"
+          # Over itself, as an update does it.
+          Start-Process -Wait $setup -ArgumentList "/S"
+          $program = Start-Process -PassThru "$folder\semiproxy.exe" -ArgumentList "--version"
+          if (-not $program.WaitForExit(60000)) { throw "it did not end" }
+          if ((Get-Item "$folder\semiproxy.exe").VersionInfo.ProductName -ne "SemiProxy") { throw "it has no version" }
+          Copy-Item "$folder\uninstall.exe" "$env:TEMP\uninstall.exe"
+          Start-Process -Wait "$env:TEMP\uninstall.exe" -ArgumentList "/S", "_?=$folder"
+          if (Test-Path "$folder\semiproxy.exe") { throw "it is still there" }
+          if (Test-Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\SemiProxy") { throw "Windows still knows it" }
+
+      - name: The package can be installed on Linux
+        if: matrix.name == 'linux'
+        run: |
+          sudo apt-get install -y -qq ./package/*.deb
+          timeout 60 semiproxy --demo 10 --data "$PWD/installed" --screenshot installed.png
+          sudo apt-get remove -y -qq semiproxy
+          test ! -e /opt/semiproxy
+
       - name: The package starts on Linux
         if: matrix.name == 'linux'
         run: |
-          mkdir unpacked && tar -xzf package/SemiProxy-linux-x64.tar.gz -C unpacked
+          mkdir unpacked && tar -xzf package/*.tar.gz -C unpacked
           mv qt qt-away # What is packed has to be enough.
           status=0
           for theme in graphite paper; do
@@ -222,3 +248,31 @@ jobs:
           name: pictures-${{ matrix.name }}
           path: pictures
           retention-days: 14
+
+  # A tag such as v1.2.3 is a release.
+  release:
+    name: release
+    if: github.ref_type == 'tag'
+    needs: [tests, fuzz, build]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v7
+        with:
+          path: files
+          pattern: "{linux,windows}"
+          merge-multiple: true
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -nE 's/^project\(\w+ VERSION ([0-9.]+).*/\1/p' CMakeLists.txt)
+          [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "CMakeLists.txt says $version"; exit 1; }
+          cd files
+          sha256sum SemiProxy-* > SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" * --title "SemiProxy $version" --notes-file ../docs/release-notes.md

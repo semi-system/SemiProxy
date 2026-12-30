@@ -1,4 +1,4 @@
-"""Collects the application and the Qt it needs in one folder that can be moved, and packs that folder.
+"""Collects the application and the Qt it needs in one folder that can be moved, and makes of it an archive and something to install.
 
 Usage: package.py BUILD_FOLDER QT_FOLDER OUTPUT_FOLDER
 """
@@ -10,6 +10,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+ROOT = Path(__file__).resolve().parent.parent
 NAME = "SemiProxy"
 PROGRAM = "semiproxy"
 
@@ -58,6 +59,8 @@ def linux(build, qt, folder):
             if not source:
                 sys.exit(f"This computer lacks {name}, which the package has to take along")
             shutil.copy2(source, libraries / name)
+            if source == known.get(name):
+                keep_license(Path(source), folder / "licenses")
             waiting.append(libraries / name)
 
     (folder / "qt.conf").write_text("[Paths]\nPrefix = .\nPlugins = plugins\n")
@@ -66,6 +69,56 @@ def linux(build, qt, folder):
         subprocess.run(["strip", "--strip-unneeded", path], check=True)
         place = os.path.relpath(libraries, path.parent)
         subprocess.run(["patchelf", "--set-rpath", f"$ORIGIN/{place}", path], check=True)
+
+
+def keep_license(library, folder):
+    """What the system says about a library of its own that the package takes along."""
+    for place in (library, Path(str(library).replace("/lib/", "/usr/lib/", 1)), library.resolve()):
+        owner = subprocess.run(["dpkg", "-S", place], capture_output=True, text=True)
+        if owner.returncode == 0:
+            package = owner.stdout.split(":")[0]
+            shutil.copyfile(Path("/usr/share/doc") / package / "copyright", folder / f"{package}.txt")
+            return
+    sys.exit(f"Nobody knows where {library} comes from")
+
+
+def deb(folder, output, version):
+    """Installs into /opt, as it brings along all that it needs."""
+    root = output / "deb"
+    shutil.copytree(folder, root / "opt" / PROGRAM, symlinks=True)
+    for source, place in [("packaging/semiproxy.desktop", "usr/share/applications"), ("packaging/semiproxy.xml", "usr/share/mime/packages"),
+                          ("app/icon/semiproxy.png", "usr/share/icons/hicolor/256x256/apps")]:
+        (root / place).mkdir(parents=True)
+        shutil.copyfile(ROOT / source, root / place / Path(source).name)
+    (root / "usr/bin").mkdir()
+    (root / "usr/bin" / PROGRAM).symlink_to(f"/opt/{PROGRAM}/{PROGRAM}")
+    size = sum(path.stat().st_size for path in root.rglob("*") if path.is_file()) // 1024
+    (root / "DEBIAN").mkdir()
+    (root / "DEBIAN/control").write_text(f"""Package: {PROGRAM}
+Version: {version}
+Architecture: amd64
+Maintainer: semi-system <semi-system@users.noreply.github.com>
+Installed-Size: {size}
+Depends: libc6 (>= 2.35), libstdc++6, libgl1, libegl1, libfontconfig1, libfreetype6, libdbus-1-3, libglib2.0-0 | libglib2.0-0t64, libx11-6, libx11-xcb1, libxcb1, libwayland-client0, libwayland-cursor0, libwayland-egl1
+Section: net
+Priority: optional
+Homepage: https://github.com/semi-system/SemiProxy
+Description: Intercept, inspect and replay HTTP traffic
+ A native tool to test the security of web applications: a proxy with a
+ history, Intercept, Repeater, Intruder, Decoder and Comparer.
+""")
+    for path in root.rglob("*"):
+        if path.is_dir():
+            path.chmod(0o755)
+    subprocess.run(["dpkg-deb", "--root-owner-group", "-Zxz", "--build", root, output / f"{NAME}-{version}-linux-x64.deb"], check=True)
+    shutil.rmtree(root)
+
+
+def setup(folder, output, version):
+    program = shutil.which("makensis") or r"C:\Program Files (x86)\NSIS\makensis.exe"
+    target = output / f"{NAME}-{version}-windows-x64-setup.exe"
+    subprocess.run([program, "-V2", f"-DVERSION={version}", f"-DFOLDER={folder}", f"-DOUTPUT={target}", f"-DROOT={ROOT}",
+                    ROOT / "packaging/windows.nsi"], check=True)
 
 
 def windows(build, qt, folder):
@@ -83,12 +136,15 @@ def main():
     folder = output / NAME
     folder.mkdir(parents=True)
     on_windows = sys.platform == "win32"
+    version = re.search(r"project\(\w+ VERSION ([\d.]+)", (ROOT / "CMakeLists.txt").read_text()).group(1)
+    subprocess.run([sys.executable, ROOT / "tools/licenses.py", build, qt.parent.name, folder / "licenses"], check=True)
     (windows if on_windows else linux)(build, qt, folder)
     size = sum(path.stat().st_size for path in folder.rglob("*") if path.is_file())
     print(f"{size / 1048576:.0f} MB in {folder}")
     # An archive keeps the permission to run, which a plain folder loses on its way through CI.
-    archive = output / f"{NAME}-{'windows' if on_windows else 'linux'}-x64"
+    archive = output / f"{NAME}-{version}-{'windows' if on_windows else 'linux'}-x64"
     shutil.make_archive(str(archive), "zip" if on_windows else "gztar", output, NAME)
+    (setup if on_windows else deb)(folder, output, version)
     shutil.rmtree(folder)
 
 

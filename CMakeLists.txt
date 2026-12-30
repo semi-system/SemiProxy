@@ -112,6 +112,11 @@ target_include_directories(app_shell PUBLIC app/shell)
 target_link_libraries(app_shell PUBLIC app_history app_settings app_tools)
 
 qt_add_executable(semiproxy WIN32 app/main.cpp)
+qt_add_resources(semiproxy icon PREFIX /icon BASE app/icon FILES app/icon/semiproxy.png)
+if(WIN32)
+  configure_file(app/icon/semiproxy.rc.in semiproxy.rc @ONLY)
+  target_sources(semiproxy PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/semiproxy.rc")
+endif()
 target_link_libraries(semiproxy PRIVATE app_shell)
 
 enable_testing()
