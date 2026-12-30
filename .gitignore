@@ -9,3 +9,6 @@ out/
 .idea/
 CMakeUserPresets.json
 aqtinstall.log
+fuzz/artifacts/
+fuzz/corpus/
+fuzz/target/

@@ -86,7 +86,7 @@ function(app_test name)
   add_test(NAME ${name} COMMAND ${name})
   # Without the second one Windows shows nothing of a failed test.
   set_tests_properties(${name} PROPERTIES
-    ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_FORCE_STDERR_LOGGING=1" TIMEOUT 120)
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_FORCE_STDERR_LOGGING=1;LSAN_OPTIONS=suppressions=${CMAKE_SOURCE_DIR}/tools/lsan.supp" TIMEOUT 120)
 endfunction()
 
 app_test(tst_smoke semi_bridge_cxx)
@@ -94,4 +94,4 @@ app_test(tst_theme app_shell)
 app_test(tst_editor app_editor)
 # The application itself, from the command line to the first picture of its window.
 add_test(NAME starts COMMAND semiproxy --data "${CMAKE_BINARY_DIR}/started" --screenshot "${CMAKE_BINARY_DIR}/started.png")
-set_tests_properties(starts PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_FORCE_STDERR_LOGGING=1" TIMEOUT 30)
+set_tests_properties(starts PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_FORCE_STDERR_LOGGING=1;LSAN_OPTIONS=suppressions=${CMAKE_SOURCE_DIR}/tools/lsan.supp" TIMEOUT 30)

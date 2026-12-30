@@ -81,6 +81,32 @@ jobs:
             target
           key: ${{ steps.rust.outputs.cache-primary-key }}
 
+  # What servers send can be anything.
+  fuzz:
+    name: fuzz
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Restore cargo-fuzz
+        id: tool
+        uses: actions/cache@v6
+        with:
+          path: ~/.cargo/bin/cargo-fuzz
+          key: cargo-fuzz-0.13.2
+
+      - name: Compiler
+        run: |
+          rustup toolchain install nightly --profile minimal
+          if [ "${{ steps.tool.outputs.cache-hit }}" != true ]; then cargo install -q --locked cargo-fuzz@0.13.2; fi
+
+      - name: Fuzz
+        run: |
+          cargo +nightly fuzz build
+          for target in head body; do cargo +nightly fuzz run $target -- -max_total_time=30 -max_len=4096 -verbosity=0 & pids+=($!); done
+          for pid in "${pids[@]}"; do wait $pid; done
+
   build:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
