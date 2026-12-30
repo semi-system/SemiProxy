@@ -1,0 +1,62 @@
+cmake_minimum_required(VERSION 3.28)
+project(semiproxy VERSION 0.1.0 LANGUAGES C CXX)
+
+option(SANITIZE "Build the C++ side with AddressSanitizer and UBSan" OFF)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_AUTOMOC ON)
+set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
+if(UNIX)
+  # Only what is really used. CMake would add a library for OpenGL that some systems keep in a package of its own.
+  set(OpenGL_GL_PREFERENCE LEGACY)
+  add_link_options(-Wl,--as-needed)
+endif()
+
+find_package(Qt6 6.10 REQUIRED COMPONENTS Core Gui Widgets Network Test)
+qt_standard_project_setup(REQUIRES 6.10)
+
+include(FetchContent)
+FetchContent_Declare(Corrosion
+  GIT_REPOSITORY https://github.com/corrosion-rs/corrosion.git
+  GIT_TAG v0.6.1
+  GIT_SHALLOW TRUE)
+FetchContent_MakeAvailable(Corrosion)
+corrosion_import_crate(MANIFEST_PATH Cargo.toml CRATES semi-bridge LOCKED)
+
+if(MSVC)
+  add_compile_options(/W4 /utf-8)
+else()
+  add_compile_options(-Wall -Wextra -Wno-missing-field-initializers)
+endif()
+if(SANITIZE)
+  add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
+  add_link_options(-fsanitize=address,undefined)
+endif()
+add_compile_definitions(APP_VERSION="${PROJECT_VERSION}")
+
+corrosion_add_cxxbridge(semi_bridge_cxx CRATE semi_bridge FILES lib.rs)
+target_link_libraries(semi_bridge_cxx PUBLIC Qt6::Core)
+if(WIN32)
+  # OpenSSL, inside the Rust library, needs these but does not say so.
+  target_link_libraries(semi_bridge_cxx PUBLIC bcrypt crypt32 ws2_32)
+endif()
+
+qt_add_executable(semiproxy WIN32 app/main.cpp)
+target_link_libraries(semiproxy PRIVATE semi_bridge_cxx Qt6::Widgets)
+
+enable_testing()
+function(app_test name)
+  add_executable(${name} app/tests/${name}.cpp)
+  target_link_libraries(${name} PRIVATE Qt6::Test ${ARGN})
+  add_test(NAME ${name} COMMAND ${name})
+  # Without the second one Windows shows nothing of a failed test.
+  set_tests_properties(${name} PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_FORCE_STDERR_LOGGING=1" TIMEOUT 120)
+endfunction()
+
+app_test(tst_smoke semi_bridge_cxx)
+# The application itself, from the command line to the first picture of its window.
+add_test(NAME starts COMMAND semiproxy --data "${CMAKE_BINARY_DIR}/started" --screenshot "${CMAKE_BINARY_DIR}/started.png")
+set_tests_properties(starts PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_FORCE_STDERR_LOGGING=1" TIMEOUT 30)

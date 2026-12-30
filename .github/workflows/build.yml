@@ -1,0 +1,189 @@
+name: build
+
+on:
+  pull_request:
+  # Pull requests can only use what was cached here, and not what others have cached.
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# A newer push makes the older run pointless, and minutes are limited.
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # 6.12 is the last line that runs on Windows 10.
+  QT_VERSION: 6.12.1
+  QT_QPA_PLATFORM: offscreen
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: 0
+  # Several threads for each library, and nothing optimized across them. Only what people get takes the time for more.
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ github.ref_type == 'tag' && 1 || 16 }}
+  CARGO_PROFILE_RELEASE_LTO: ${{ github.ref_type == 'tag' && 'thin' || 'off' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # Beside the other job, so that neither waits for the other.
+  tests:
+    name: ${{ matrix.name }} tests
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      # Knowing how each system does is worth more than stopping early.
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux, runner: ubuntu-22.04 }
+          - { name: windows, runner: windows-2022 }
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/prepare
+        with:
+          system: ${{ matrix.name }}
+
+      - name: Restore Rust builds
+        id: rust
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: rust-tests-${{ matrix.name }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          # Most of it still fits when a few libraries have changed. On main it starts anew, or it would only ever grow.
+          restore-keys: ${{ github.ref != 'refs/heads/main' && format('rust-tests-{0}-', matrix.name) || '' }}
+
+      - name: Rust tests
+        run: cargo test --workspace --locked --no-fail-fast
+
+      - name: Lints
+        if: matrix.name == 'linux'
+        run: |
+          cargo fmt --check
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Keep Rust builds
+        if: github.ref == 'refs/heads/main' && steps.rust.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: ${{ steps.rust.outputs.cache-primary-key }}
+
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux, runner: ubuntu-22.04, arch: linux_gcc_64, folder: gcc_64, archives: qtbase icu }
+          - { name: windows, runner: windows-2022, arch: win64_msvc2022_64, folder: msvc2022_64, archives: qtbase qttools }
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/prepare
+        with:
+          system: ${{ matrix.name }}
+
+      - name: Restore Qt
+        id: qt
+        uses: actions/cache@v6
+        with:
+          path: qt
+          key: qt-${{ env.QT_VERSION }}-${{ matrix.arch }}-${{ matrix.archives }}
+
+      - name: Download Qt
+        if: steps.qt.outputs.cache-hit != 'true'
+        run: |
+          # Its last release does not know where Qt 6.12 is.
+          pip install -q git+https://github.com/miurahr/aqtinstall@4c759852b1108cc801d8e24979136b895b5155d4
+          python -m aqt install-qt ${{ matrix.name }} desktop $QT_VERSION ${{ matrix.arch }} -O qt --archives ${{ matrix.archives }}
+
+      - name: Restore Rust builds
+        id: rust
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            out/cargo
+          key: rust-app-${{ matrix.name }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: ${{ github.ref != 'refs/heads/main' && format('rust-app-{0}-', matrix.name) || '' }}
+
+      - name: Application
+        run: |
+          # Bash puts its own `link` before the linker of the same name.
+          if command -v cl >/dev/null; then export PATH="$(dirname "$(command -v cl)"):$PATH"; fi
+          cmake -S . -B out -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$PWD/qt/$QT_VERSION/${{ matrix.folder }}"
+          cmake --build out
+
+      - name: Keep Rust builds
+        if: github.ref == 'refs/heads/main' && steps.rust.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            out/cargo
+          key: ${{ steps.rust.outputs.cache-primary-key }}
+
+      - name: Interface tests
+        run: |
+          export PATH="$PWD/qt/$QT_VERSION/${{ matrix.folder }}/bin:$PATH"
+          ctest --test-dir out --output-on-failure
+
+      - name: Package
+        run: |
+          python tools/package.py out "qt/$QT_VERSION/${{ matrix.folder }}" package
+          mkdir pictures
+
+      # Nothing but Windows itself is on the path, as on a computer that has never seen any of this.
+      - name: The package starts on Windows
+        if: matrix.name == 'windows'
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          $env:QT_QPA_PLATFORM = "windows"
+          $picture = "$PWD\pictures\windows.png"
+          Expand-Archive package\SemiProxy-windows-x64.zip "$PWD\unpacked"
+          $program = Start-Process -PassThru "$PWD\unpacked\SemiProxy\semiproxy.exe" -ArgumentList "--data", "$PWD\started", "--screenshot", $picture -WorkingDirectory $env:SystemRoot
+          if (-not $program.WaitForExit(60000)) { $program.Kill(); throw "it did not end" }
+          if ($program.ExitCode -or -not (Test-Path $picture)) { throw "it ended with $($program.ExitCode)" }
+
+      - name: The package starts on Linux
+        if: matrix.name == 'linux'
+        run: |
+          mkdir unpacked && tar -xzf package/SemiProxy-linux-x64.tar.gz -C unpacked
+          mv qt qt-away # What is packed has to be enough.
+          status=0
+          timeout 60 unpacked/SemiProxy/semiproxy --data "$PWD/started" --screenshot pictures/linux.png || status=$?
+          mv qt-away qt
+          exit $status
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.name }}
+          path: package
+          retention-days: 14
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: pictures-${{ matrix.name }}
+          path: pictures
+          retention-days: 14
