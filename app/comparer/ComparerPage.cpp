@@ -150,11 +150,11 @@ void ComparerPage::show()
         table->setRowCount(int(m_items.size()));
         for (int row = 0; row < m_items.size(); ++row) {
             const Item &item = m_items[row];
-            auto *data = new QTableWidgetItem(QString::fromUtf8(item.bytes.left(400)).simplified());
-            data->setFont(tokens().mono);
+            auto *text = new QTableWidgetItem(QString::fromUtf8(item.bytes.left(400)).simplified());
+            text->setFont(tokens().mono);
             table->setItem(row, 0, new QTableWidgetItem(QString::number(item.number)));
             table->setItem(row, 1, new QTableWidgetItem(QLocale().toString(item.bytes.size())));
-            table->setItem(row, 2, data);
+            table->setItem(row, 2, text);
         }
     }
     updateButtons();

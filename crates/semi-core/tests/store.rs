@@ -276,7 +276,7 @@ async fn knows_which_requests_have_parameters() {
 /// Made by the first version of the file, with five rows.
 fn first_version(folder: &Path) -> std::path::PathBuf {
     let path = folder.join("old.semi");
-    std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/v1.semi"), &path).unwrap();
+    std::fs::write(&path, include_bytes!("data/v1.semi")).unwrap();
     path
 }
 

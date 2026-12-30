@@ -115,11 +115,11 @@ void MessageEditor::setBytes(const QByteArray &bytes, bool keepPlace)
     const qsizetype from = grown ? shown.size() : 0;
 
     qsizetype longest = 0;
-    for (qsizetype from = 0; from < bytes.size();) {
-        const qsizetype end = bytes.indexOf('\n', from);
+    for (qsizetype start = 0; start < bytes.size();) {
+        const qsizetype end = bytes.indexOf('\n', start);
         const qsizetype next = end < 0 ? bytes.size() : end + 1;
-        longest = std::max(longest, next - from);
-        from = next;
+        longest = std::max(longest, next - start);
+        start = next;
     }
 
     const QScopedValueRollback loading(m_loading, true);

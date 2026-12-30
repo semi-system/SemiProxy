@@ -23,8 +23,8 @@ VIAddVersionKey "FileDescription" "${NAME} setup"
 VIAddVersionKey "FileVersion" "${VERSION}"
 VIAddVersionKey "LegalCopyright" "Apache License 2.0"
 
-!define MUI_ICON "${ROOT}/app/icon/semiproxy.ico"
-!define MUI_UNICON "${ROOT}/app/icon/semiproxy.ico"
+!define MUI_ICON "${ROOT}\app\icon\semiproxy.ico"
+!define MUI_UNICON "${ROOT}\app\icon\semiproxy.ico"
 !define MUI_ABORTWARNING
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
@@ -72,7 +72,7 @@ Section
   Call WaitUntilClosed
   !insertmacro REMOVE
   SetOutPath "$INSTDIR"
-  File /r "${FOLDER}/*"
+  File /r "${FOLDER}\*"
   WriteUninstaller "$INSTDIR\uninstall.exe"
   CreateShortcut "$SMPROGRAMS\${NAME}.lnk" "$INSTDIR\semiproxy.exe"
 
