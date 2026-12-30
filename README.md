@@ -19,6 +19,7 @@ Only use it on systems that are yours or that you are allowed to test.
 - **Match and replace** changes headers, first lines and bodies on their way.
 - **Decoder** and **Comparer**, for any message or a part of it.
 - An upstream proxy, HTTP or SOCKS5, if your servers are behind one.
+- **AI access**: Claude Code, Cursor, VS Code and others can work with your history and send requests, within limits that you set.
 - Projects in a single file, and what a crash has left can be recovered.
 
 ## Installing
@@ -37,6 +38,21 @@ The files are not signed, so Windows may ask whether you trust them. Removing Se
 Tabs, menus and shortcuts are where you expect them: Ctrl+R sends to Repeater, Ctrl+I to Intruder, Ctrl+F forwards, Ctrl+T turns Intercept on and off, Ctrl+Shift and a letter goes to a tab. To send a request with HTTP/2 or HTTP/1.1, write that in its first line.
 
 Not there: a scanner, extensions, Collaborator, and changing WebSocket messages.
+
+## Letting an AI in
+
+Turn it on in **Settings, AI access**, and use **Copy setup for** there. For Claude Code it copies a command such as:
+
+```bash
+claude mcp add --transport http semiproxy http://127.0.0.1:8765/mcp --header "Authorization: Bearer <token>"
+```
+
+Programs that start a command instead can use `semiproxy --mcp`; SemiProxy itself has to be running. Both speak the [Model Context Protocol](https://modelcontextprotocol.io).
+
+- It is off until you turn it on, only listens on this computer, and needs the token. Websites cannot reach it.
+- An AI can search and read the history, the site map, WebSocket messages and results of Intruder. Only if you allow it, it can also send requests and start attacks of up to 10,000 requests, and only to addresses that a rule of your **scope** includes. Without such a rule it can send nothing.
+- Cookies, tokens and passwords are hidden from it. It sees a mark such as `[hidden:3fa94c21be07]`, and when it sends that to the same site, SemiProxy puts the real value in. What is a secret is guessed from names and shapes, so some can still get through: whatever an AI reads goes to whoever runs it.
+- Sites can write text that is meant to mislead an AI. SemiProxy tells it so, but keep the scope small, and look at what it does: everything it sends is in the tab **AI** of Repeater or in Intruder, and the status bar shows its last calls.
 
 ## The certificate
 

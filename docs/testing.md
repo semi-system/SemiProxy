@@ -39,6 +39,8 @@ On an i7-10700 with 32 GB, in WSL, on 2026-12-30:
 
 SemiProxy never used more than 111 MB of memory for this.
 
+2026-12-31, Windows, Claude Code 2 as a client of the AI access: it connects over HTTP, a wrong token is refused, and `semiproxy --mcp` answers through input and output.
+
 The installers are installed, started and removed by CI on both systems.
 
 ## Releasing
