@@ -92,3 +92,22 @@ fn what_is_not_json_stays() {
         assert_eq!(pretty_body(body), body);
     }
 }
+
+/// Every level would be indented more than the one before, so a few bytes could fill the memory.
+#[test]
+fn deep_nesting_stays_small() {
+    for depth in [1000, 16_000, 200_000] {
+        let body = [vec![b'['; depth], vec![b']'; depth]].concat();
+        let pretty = pretty_body(&body);
+        assert!(pretty.len() <= body.len() * 200, "{depth}: {}", pretty.len());
+        assert_eq!(pretty.iter().filter(|byte| !byte.is_ascii_whitespace()).count(), body.len());
+    }
+}
+
+#[test]
+fn every_frame_of_zstd_is_opened() {
+    let frame = |data: &[u8]| ruzstd::encoding::compress_to_vec(data, ruzstd::encoding::CompressionLevel::Fastest);
+    assert_eq!(decode_body(Some(b"zstd"), &[frame(b"one "), frame(b"two")].concat(), LIMIT), whole(b"one two"));
+    let damaged = decode_body(Some(b"zstd"), &[frame(b"one "), b"rubbish".to_vec()].concat(), LIMIT);
+    assert_eq!(damaged, Decoded { bytes: b"one ".to_vec(), problem: Some(Problem::Corrupt) });
+}

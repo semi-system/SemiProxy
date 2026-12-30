@@ -8,7 +8,7 @@ use crate::store::Message;
 pub fn to_curl(url: &str, request: &Message) -> String {
     let head = parse_head(&request.head).ok().flatten();
     let method = head.as_ref().and_then(|head| head.request()).map_or(&b"GET"[..], |(method, ..)| method);
-    let mut command = format!("curl --http1.1 --path-as-is -i -k -X {}", quote(method));
+    let mut command = format!("curl --http1.1 --path-as-is --globoff -i -k -X {}", quote(method));
     let host = url.split('/').nth(2).unwrap_or_default().as_bytes();
     for (name, value) in head.iter().flat_map(|head| head.fields()) {
         // It counts for itself, and names the host by itself.
@@ -20,7 +20,8 @@ pub fn to_curl(url: &str, request: &Message) -> String {
         command += &format!(" -H {}", quote(&line));
     }
     if !request.body.is_empty() {
-        command += &format!(" --data-binary {}", quote(&request.body));
+        // Not --data-binary: that would take a body that starts with @ for the name of a file, and send the file.
+        command += &format!(" --data-raw {}", quote(&request.body));
     }
     format!("{command} {}", quote(url.as_bytes()))
 }

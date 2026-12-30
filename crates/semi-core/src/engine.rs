@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -38,6 +39,8 @@ pub enum Event {
     Listening(Vec<ListenResult>),
     /// Not everything can be written any more.
     StoreProblem(String),
+    /// It can again, but what was lost in between is lost.
+    StoreSolved,
     FilterFailed(String),
     MessageReady {
         request: u64,
@@ -78,6 +81,8 @@ struct Shared {
     ca: Arc<CertAuthority>,
     handle: Handle,
     project: Mutex<Project>,
+    /// Whoever holds it is the only one to change the project, until the one before is closed.
+    changing: Mutex<()>,
     /// Whoever holds it is the only one to start or stop the proxy.
     proxy: tokio::sync::Mutex<Option<Proxy>>,
     config: Mutex<ProxyConfig>,
@@ -114,6 +119,7 @@ impl Engine {
             ca: Arc::new(ca),
             handle: runtime.handle().clone(),
             project: Mutex::new(Project { number: 0, store: store.clone() }),
+            changing: Mutex::default(),
             proxy: tokio::sync::Mutex::new(None),
             config: Mutex::default(),
             bound: Mutex::default(),
@@ -152,7 +158,7 @@ impl Engine {
     pub fn listen(&self, addresses: Vec<SocketAddr>) {
         locked(&self.shared.config).listen = addresses;
         let shared = self.shared.clone();
-        self.shared.handle.spawn(async move { shared.restart_proxy().await });
+        self.shared.handle.spawn(async move { shared.listen().await });
     }
 
     pub fn set_passthrough(&self, hosts: Vec<String>) {
@@ -205,18 +211,26 @@ impl Engine {
     }
 
     pub fn new_project(&self) -> u64 {
-        self.change_project(Store::create_temp)
+        self.in_background(|shared, request| shared.change_project(request, Store::create_temp))
     }
 
     pub fn open_project(&self, path: &Path) -> u64 {
         let path = path.to_owned();
-        self.change_project(move |_| Store::open(&path))
+        self.in_background(move |shared, request| {
+            let same = || Some(path.canonicalize().ok()? == locked(&shared.project).store.path().canonicalize().ok()?);
+            if same() == Some(true) {
+                // It would be in its own way.
+                shared.events.push(Event::ProjectOpened { request, path, temporary: false });
+                return Ok(());
+            }
+            shared.change_project(request, |_| Store::open(&path))
+        })
     }
 
     /// Opens one of the `leftovers`. It stays temporary.
     pub fn recover(&self, path: &Path) -> u64 {
         let path = path.to_owned();
-        self.change_project(move |_| Store::recover(&path))
+        self.in_background(move |shared, request| shared.change_project(request, |_| Store::recover(&path)))
     }
 
     pub fn save_as(&self, path: &Path) -> u64 {
@@ -266,7 +280,7 @@ impl Engine {
             Some(program) => program.to_owned(),
             None => browser::find_browsers().into_iter().next().ok_or(BrowserError::NoneFound)?.path,
         };
-        let profile = self.shared.folder.join("browser");
+        let profile = browser::profile(&self.shared.folder, proxy);
         browser::start(&program, browser::arguments(proxy, &profile, &self.spki_hash()), &profile)
     }
 
@@ -280,36 +294,13 @@ impl Engine {
         drop(self);
     }
 
-    fn change_project(&self, open: impl FnOnce(&Path) -> Result<Store, StoreError> + Send + 'static) -> u64 {
-        self.in_background(move |shared, request| {
-            // Before anything is closed: if this fails, everything stays as it is.
-            let store = Arc::new(open(&shared.folder.join("temporary")).map_err(|error| error.to_string())?);
-            store.set_body_limit(shared.body_limit.load(Ordering::Relaxed));
-            let (path, temporary) = (store.path(), store.is_temporary());
-            let old = {
-                let mut project = locked(&shared.project);
-                let number = project.number + 1;
-                let old = std::mem::replace(&mut *project, Project { number, store: store.clone() });
-                shared.view.next_search();
-                locked(&shared.view.ids).clear();
-                let _ = shared.work.send(Work::Project(number, store.clone()));
-                shared.watch(&store, number);
-                old
-            };
-            shared.events.push(Event::ProjectOpened { request, path, temporary });
-            shared.handle.block_on(shared.restart_proxy());
-            // Now nobody writes to it any more, and it closes here instead of in the interface.
-            drop(old);
-            Ok(())
-        })
-    }
-
     /// Does something that takes time, and tells if it fails. Returns the number of the request.
     fn in_background(&self, work: impl FnOnce(&Shared, u64) -> Result<(), String> + Send + 'static) -> u64 {
         let request = self.shared.requests.fetch_add(1, Ordering::Relaxed);
         let shared = self.shared.clone();
         self.shared.handle.spawn_blocking(move || {
-            if let Err(text) = work(&shared, request) {
+            let result = catch_unwind(AssertUnwindSafe(|| work(&shared, request)));
+            if let Err(text) = result.unwrap_or_else(|_| Err("Something went wrong inside SemiProxy".into())) {
                 shared.events.push(Event::Failed { request, text });
             }
         });
@@ -339,18 +330,48 @@ impl Drop for Engine {
 }
 
 impl Shared {
+    fn change_project(&self, request: u64, open: impl FnOnce(&Path) -> Result<Store, StoreError>) -> Result<(), String> {
+        let _only = locked(&self.changing);
+        // Before anything is closed: if this fails, everything stays as it is.
+        let store = Arc::new(open(&self.folder.join("temporary")).map_err(|error| error.to_string())?);
+        store.set_body_limit(self.body_limit.load(Ordering::Relaxed));
+        let (path, temporary) = (store.path(), store.is_temporary());
+        let old = {
+            let mut project = locked(&self.project);
+            let number = project.number + 1;
+            let old = std::mem::replace(&mut *project, Project { number, store: store.clone() });
+            self.view.next_search();
+            locked(&self.view.ids).clear();
+            let _ = self.work.send(Work::Project(number, store.clone()));
+            self.watch(&store, number);
+            old
+        };
+        self.events.push(Event::ProjectOpened { request, path, temporary });
+        self.handle.block_on(self.restart_proxy());
+        // Somebody may still hold it, but its file can be opened again.
+        old.store.close();
+        Ok(())
+    }
+
+    /// Ends everything and starts again, for another project.
     async fn restart_proxy(&self) {
-        let mut proxy = self.proxy.lock().await;
-        if let Some(old) = proxy.take() {
+        if let Some(old) = self.proxy.lock().await.take() {
             old.stop().await;
         }
-        *locked(&self.bound) = None;
+        self.listen().await;
+    }
+
+    async fn listen(&self) {
+        let mut proxy = self.proxy.lock().await;
         let config = locked(&self.config).clone();
-        if config.listen.is_empty() {
-            return;
-        }
-        let store = locked(&self.project).store.clone();
-        let (started, results) = Proxy::start(config, store, self.ca.clone()).await;
+        let results = if let Some(proxy) = &mut *proxy {
+            proxy.listen(config.listen).await
+        } else {
+            let store = locked(&self.project).store.clone();
+            let (started, results) = Proxy::start(config, store, self.ca.clone()).await;
+            *proxy = Some(started);
+            results
+        };
         // A port that the system has chosen stays the same for the next project.
         let mut config = locked(&self.config);
         for (address, result) in config.listen.iter_mut().zip(&results) {
@@ -359,7 +380,6 @@ impl Shared {
             }
         }
         drop(config);
-        *proxy = Some(started);
         *locked(&self.bound) = results.iter().find_map(|result| result.bound.clone().ok());
         self.events.push(Event::Listening(results));
     }
@@ -369,6 +389,7 @@ impl Shared {
         store.observe(move |change| match change {
             Change::Rows(ids) => drop(work.send(Work::Rows(number, ids))),
             Change::Problem(text) => events.push(Event::StoreProblem(text)),
+            Change::Solved => events.push(Event::StoreSolved),
         });
     }
 }
@@ -379,13 +400,14 @@ fn view_message(store: &Store, id: u64, side: Side) -> Result<MessageView, Store
     let encoding = parse_head(&message.head).ok().flatten().and_then(|head| head.header("Content-Encoding").map(<[u8]>::to_vec));
     let decoded = decode_body(encoding.as_deref(), &message.body, SHOWN);
 
+    let done = row.as_ref().is_some_and(|row| row.state == State::Done);
     let mut notes = Vec::new();
     if message.cut {
         notes.push(format!("Only the first {} are kept", amount(message.body.len())));
     }
     match decoded.problem {
         // Of a part nothing else can be expected.
-        Some(Problem::Corrupt) if !message.cut => notes.push("The compressed body is damaged".into()),
+        Some(Problem::Corrupt) if done && !message.cut => notes.push("The compressed body is damaged".into()),
         Some(Problem::TooLarge) => notes.push(format!("Only the first {} are shown", amount(SHOWN))),
         Some(Problem::UnknownEncoding(name)) => notes.push(format!("Compressed with {name}, which SemiProxy cannot open")),
         _ => {}

@@ -172,6 +172,44 @@ async fn a_failing_disk_does_not_block() {
 }
 
 #[tokio::test]
+async fn a_disk_that_works_again_is_told() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("one.semi");
+    let store = new_project(&path);
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let list = told.clone();
+    store.observe(move |change| match change {
+        Change::Problem(_) => list.lock().unwrap().push("problem"),
+        Change::Solved => list.lock().unwrap().push("solved"),
+        Change::Rows(_) => {}
+    });
+    let other = rusqlite::Connection::open(&path).unwrap();
+    other.execute_batch("ALTER TABLE exchange RENAME TO away").unwrap();
+    exchange(&store, "/lost").await;
+    store.flush().await;
+    other.execute_batch("ALTER TABLE away RENAME TO exchange").unwrap();
+    let id = exchange(&store, "/kept").await;
+    store.flush().await;
+    assert_eq!((told.lock().unwrap().as_slice(), store.problem()), (&["problem", "solved"][..], None));
+    assert_eq!(store.rows(&[id]).unwrap().len(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn only_the_owner_reads_projects() {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = tempfile::tempdir().unwrap();
+    let store = Store::create_temp(&folder.path().join("temporary")).unwrap();
+    let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!((mode(&folder.path().join("temporary")), mode(&store.path())), (0o700, 0o600));
+    let path = folder.path().join("one.semi");
+    store.save_as(&path).unwrap();
+    assert_eq!(mode(&path), 0o600);
+    store.write(|connection| Ok(connection.execute("INSERT INTO setting(key, value) VALUES (1, 2)", [])?)).unwrap();
+    assert_eq!(mode(&folder.path().join("one.semi-wal")), 0o600);
+}
+
+#[tokio::test]
 async fn what_is_announced_can_be_read() {
     let folder = tempfile::tempdir().unwrap();
     let store = Arc::new(Store::create_temp(folder.path()).unwrap());

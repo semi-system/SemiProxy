@@ -76,6 +76,10 @@ pub struct BodyReader {
     state: State,
     /// Bytes since the last data that were not data. There is no end to extensions and trailers otherwise.
     overhead: usize,
+    /// What came of the line that is being read. If it turns out to be wrong, it was not framing after all.
+    line: Vec<u8>,
+    /// How much of the last input was understood.
+    understood: usize,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -98,12 +102,14 @@ impl BodyReader {
             Framing::Chunked => State::Size { value: 0, started: false },
             Framing::UntilClose => State::UntilClose,
         };
-        BodyReader { state, overhead: 0 }
+        BodyReader { state, overhead: 0, line: Vec::new(), understood: 0 }
     }
 
     /// Adds what is in `input` to `out`, without the framing.
     pub fn feed(&mut self, input: &[u8], out: &mut Vec<u8>) -> Result<Progress, BodyError> {
         let mut at = 0;
+        let mut line_starts = 0;
+        self.understood = 0;
         while at < input.len() {
             match self.state {
                 State::Done => break,
@@ -129,12 +135,31 @@ impl BodyReader {
                     if self.overhead > MAX_HEAD {
                         return Err(BodyError::BadChunk);
                     }
+                    let before = std::mem::discriminant(&self.state);
                     self.state = self.framing_byte(input[at])?;
                     at += 1;
+                    let ended = matches!(self.state, State::Data(_) | State::Done)
+                        || (matches!(self.state, State::Size { started: false, .. }) && before != std::mem::discriminant(&self.state));
+                    if ended {
+                        self.line.clear();
+                        line_starts = at;
+                    }
                 }
             }
+            if matches!(self.state, State::AfterData { .. } | State::Data(_)) {
+                line_starts = at;
+            }
+            self.understood = line_starts;
+        }
+        if matches!(self.state, State::Size { .. } | State::Extension(_) | State::Trailer { .. }) {
+            self.line.extend_from_slice(&input[line_starts..at]);
         }
         Ok(Progress { consumed: at, done: matches!(self.state, State::Done) })
+    }
+
+    /// After an error: everything of the input, and of the ones before, that was neither framing nor body.
+    pub fn unread(&self, input: &[u8]) -> Vec<u8> {
+        [&self.line, &input[self.understood..]].concat()
     }
 
     fn framing_byte(&self, byte: u8) -> Result<State, BodyError> {

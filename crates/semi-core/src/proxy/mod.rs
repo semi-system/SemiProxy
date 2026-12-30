@@ -32,8 +32,25 @@ pub struct ListenResult {
 
 pub struct Proxy {
     context: Arc<Context>,
-    stop: watch::Sender<bool>,
-    listeners: Vec<JoinHandle<()>>,
+    listeners: Vec<Listener>,
+    /// Those that take nobody new any more, but still have connections.
+    retired: Vec<Listener>,
+}
+
+struct Listener {
+    result: ListenResult,
+    phase: watch::Sender<Phase>,
+    /// Whether it has let go of its port.
+    released: watch::Receiver<bool>,
+    task: JoinHandle<()>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Open,
+    /// Nobody new, but whoever is there may stay.
+    Closed,
+    Stopped,
 }
 
 pub(crate) struct Context {
@@ -61,20 +78,50 @@ impl Proxy {
     /// Starts everything that can be started. A port that is taken does not keep the others from working.
     pub async fn start(config: ProxyConfig, store: Arc<Store>, ca: Arc<CertAuthority>) -> (Proxy, Vec<ListenResult>) {
         let context = Arc::new(Context { store, ca, passthrough: RwLock::new(config.passthrough) });
-        let (stop, stopped) = watch::channel(false);
-        let mut listeners = Vec::new();
+        let mut proxy = Proxy { context, listeners: Vec::new(), retired: Vec::new() };
+        let results = proxy.listen(config.listen).await;
+        (proxy, results)
+    }
+
+    /// Listens there and nowhere else. Listeners that stay are not touched, and no connection ends.
+    pub async fn listen(&mut self, addresses: Vec<SocketAddr>) -> Vec<ListenResult> {
+        let mut there: Vec<Option<Listener>> = self.listeners.drain(..).map(Some).collect();
+        let mut take =
+            |fits: &dyn Fn(&ListenResult) -> bool| there.iter_mut().find_map(|slot| slot.take_if(|listener| fits(&listener.result)));
+        // First those that are named exactly. Port 0 means any, and is satisfied with what is left.
+        let mut kept: Vec<Option<Listener>> =
+            addresses.iter().map(|address| take(&|result| result.bound.as_ref() == Ok(address))).collect();
+        for (address, slot) in addresses.iter().zip(&mut kept) {
+            if slot.is_none() && address.port() == 0 {
+                *slot = take(&|result| result.wanted == *address);
+            }
+        }
+        for mut listener in there.into_iter().flatten() {
+            let _ = listener.phase.send(Phase::Closed);
+            let _ = listener.released.wait_for(|released| *released).await;
+            self.retired.push(listener);
+        }
+        self.retired.retain(|listener| !listener.task.is_finished());
         let mut results = Vec::new();
-        for wanted in config.listen {
+        for (wanted, listener) in addresses.into_iter().zip(kept) {
+            if let Some(listener) = listener {
+                results.push(ListenResult { wanted, bound: listener.result.bound.clone() });
+                self.listeners.push(listener);
+                continue;
+            }
             let bound = match TcpListener::bind(wanted).await.and_then(|listener| Ok((listener.local_addr()?, listener))) {
                 Ok((addr, listener)) => {
-                    listeners.push(tokio::spawn(accept(listener, context.clone(), stopped.clone())));
+                    let (phase, changes) = watch::channel(Phase::Open);
+                    let (release, released) = watch::channel(false);
+                    let task = tokio::spawn(accept(listener, self.context.clone(), changes, release));
+                    self.listeners.push(Listener { result: ListenResult { wanted, bound: Ok(addr) }, phase, released, task });
                     Ok(addr)
                 }
                 Err(error) => Err(why_not(wanted, &error)),
             };
             results.push(ListenResult { wanted, bound });
         }
-        (Proxy { context, stop, listeners }, results)
+        results
     }
 
     /// For connections from now on.
@@ -84,17 +131,20 @@ impl Proxy {
 
     /// Ends every connection. What was running is kept as aborted.
     pub async fn stop(mut self) {
-        let _ = self.stop.send(true);
-        for listener in self.listeners.drain(..) {
-            let _ = listener.await;
+        let all: Vec<_> = self.listeners.drain(..).chain(self.retired.drain(..)).collect();
+        for listener in &all {
+            let _ = listener.phase.send(Phase::Stopped);
+        }
+        for listener in all {
+            let _ = listener.task.await;
         }
     }
 }
 
 impl Drop for Proxy {
     fn drop(&mut self) {
-        for listener in &self.listeners {
-            listener.abort();
+        for listener in self.listeners.iter().chain(&self.retired) {
+            listener.task.abort();
         }
     }
 }
@@ -107,13 +157,30 @@ fn why_not(wanted: SocketAddr, error: &io::Error) -> String {
     }
 }
 
-async fn accept(listener: TcpListener, context: Arc<Context>, mut stopped: watch::Receiver<bool>) {
+async fn accept(listener: TcpListener, context: Arc<Context>, mut phase: watch::Receiver<Phase>, released: watch::Sender<bool>) {
     let mut connections = JoinSet::new();
+    let mut listener = Some(listener);
     loop {
+        let next = async {
+            match &listener {
+                Some(listener) => listener.accept().await,
+                None => std::future::pending().await,
+            }
+        };
         tokio::select! {
-            _ = stopped.changed() => break,
-            Some(_) = connections.join_next() => {}
-            accepted = listener.accept() => match accepted {
+            changed = phase.changed() => {
+                if changed.is_err() || *phase.borrow() == Phase::Stopped {
+                    break;
+                }
+                listener = None;
+                released.send_replace(true);
+            }
+            Some(_) = connections.join_next() => {
+                if listener.is_none() && connections.is_empty() {
+                    return;
+                }
+            }
+            accepted = next => match accepted {
                 Ok((stream, _)) => {
                     let _ = stream.set_nodelay(true);
                     connections.spawn(http::serve(context.clone(), Connection::new(stream), http::Via::Proxy));
@@ -121,6 +188,9 @@ async fn accept(listener: TcpListener, context: Arc<Context>, mut stopped: watch
                 // Too many open files, for example. Asking again at once would only keep the computer busy.
                 Err(_) => tokio::time::sleep(std::time::Duration::from_millis(100)).await,
             },
+        }
+        if listener.is_none() && connections.is_empty() {
+            return;
         }
     }
     connections.shutdown().await;

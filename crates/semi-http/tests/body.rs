@@ -112,3 +112,28 @@ fn closing_early_is_an_error() {
     reader.feed(b"4\r\nWiki\r\n", &mut Vec::new()).unwrap();
     assert_eq!(reader.end(), Err(BodyError::UnexpectedEnd));
 }
+
+/// What cannot be read as chunks is still there, wherever the pieces were cut.
+#[test]
+fn nothing_is_lost_when_a_chunk_is_wrong() {
+    for (input, body, rest) in [
+        (&b"<html>all of it</html>"[..], &b""[..], &b"<html>all of it</html>"[..]),
+        (b"3\r\nabc\r\nzz\r\nrest", b"abc", b"zz\r\nrest"),
+        (b"3\r\nabcdef", b"abc", b"def"),
+        (b"3\r\nabc\r\nbeef<x", b"abc", b"beef<x"),
+    ] {
+        for split in 0..=input.len() {
+            let (first, second) = input.split_at(split);
+            let mut reader = BodyReader::new(Framing::Chunked);
+            let mut out = Vec::new();
+            let left = match reader.feed(first, &mut out) {
+                Err(_) => [reader.unread(first), second.to_vec()].concat(),
+                Ok(_) => {
+                    assert_eq!(reader.feed(second, &mut out), Err(BodyError::BadChunk), "at {split} of {input:?}");
+                    reader.unread(second)
+                }
+            };
+            assert_eq!((out.as_slice(), left.as_slice()), (body, rest), "at {split}");
+        }
+    }
+}

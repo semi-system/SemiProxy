@@ -201,3 +201,37 @@ async fn a_connect_without_a_port_gets_400() {
         assert!(read_to_end(&mut client).await.starts_with(b"HTTP/1.1 400 "), "{target}");
     }
 }
+
+#[tokio::test]
+async fn a_client_that_only_knows_the_newest_tls_works() {
+    let setup = Setup::new().await;
+    let client = connect(&setup, "localhost:1").await;
+    let mut connector = SslConnector::builder(SslMethod::tls_client()).unwrap();
+    connector.set_verify(SslVerifyMode::NONE);
+    connector.set_min_proto_version(Some(openssl::ssl::SslVersion::TLS1_3)).unwrap();
+    let mut stream = SslStream::new(connector.build().configure().unwrap().into_ssl("localhost").unwrap(), client).unwrap();
+    Pin::new(&mut stream).connect().await.unwrap();
+    assert_eq!(stream.ssl().version_str(), "TLSv1.3");
+}
+
+/// Servers close connections on which nothing happens, long before a slow client speaks.
+#[tokio::test]
+async fn a_server_that_loses_patience_says_nothing() {
+    let setup = Setup::new().await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move { while listener.accept().await.is_ok() {} });
+    let client = connect(&setup, &format!("127.0.0.1:{port}")).await;
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    let client = secure(client, "127.0.0.1", Some(&setup.ca.certificate_pem())).await;
+    assert!(client.is_ok());
+    assert_eq!(setup.row(1).await, None);
+}
+
+#[tokio::test]
+async fn a_certificate_that_is_not_trusted_is_told() {
+    let setup = Setup::new().await;
+    let server = TestServer::tls(Script::Reply(OK.to_vec()), TlsOptions::default()).await;
+    expect(&mut visit(&setup, "localhost", server.port()).await, REQUEST, OK).await;
+    assert!(setup.row_when(1, State::Done).await.verify_error.is_some());
+}

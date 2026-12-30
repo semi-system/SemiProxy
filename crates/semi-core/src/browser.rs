@@ -67,6 +67,11 @@ pub fn find_browsers() -> Vec<Browser> {
     found
 }
 
+/// Where the browser for this proxy keeps its things. One that is open already does not change its proxy, so every port needs its own.
+pub fn profile(folder: &Path, proxy: SocketAddr) -> PathBuf {
+    folder.join("browser").join(proxy.port().to_string())
+}
+
 pub fn arguments(proxy: SocketAddr, profile: &Path, spki: &str) -> Vec<OsString> {
     let ip = match proxy.ip() {
         IpAddr::V4(ip) if ip.is_unspecified() => Ipv4Addr::LOCALHOST.into(),

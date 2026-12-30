@@ -125,14 +125,18 @@ async fn an_endless_response_arrives_piece_by_piece() {
 #[tokio::test]
 async fn a_client_that_leaves_keeps_the_row() {
     let setup = Setup::new().await;
-    let server = TestServer::plain(endless()).await;
+    let Script::Chunks(mut pieces) = endless() else { unreachable!() };
+    // It is noticed when something is sent that nobody takes.
+    pieces.extend((0..10).map(|_| (Duration::from_millis(200), b"6\r\nafter.\r\n".to_vec())));
+    let server = TestServer::plain(Script::Chunks(pieces)).await;
     let mut client = setup.client().await;
     client.write_all(format!("GET http://{}/ HTTP/1.1\r\n\r\n", server.addr()).as_bytes()).await.unwrap();
     read(&mut client, 91).await; // All of the first piece.
     drop(client);
     let row = setup.row_when(1, State::Aborted).await;
     assert!(row.error.unwrap().contains("client"));
-    assert_eq!(setup.message(1, Side::Response).body, b"data 1");
+    let kept = setup.message(1, Side::Response).body;
+    assert!(kept.starts_with(b"data 1") && kept.len() < 30, "{}", String::from_utf8_lossy(&kept));
 }
 
 #[tokio::test]
@@ -198,7 +202,7 @@ async fn a_broken_chunk_is_passed_on_and_recorded() {
     assert_eq!(read_to_end(&mut client).await, answer);
     let row = setup.row_when(1, State::Failed).await;
     assert!(row.error.unwrap().contains("chunk"));
-    assert!(setup.message(1, Side::Response).body.starts_with(b"abc"));
+    assert_eq!(setup.message(1, Side::Response).body, b"abczz\r\nrest");
 }
 
 #[tokio::test]
@@ -246,4 +250,35 @@ async fn a_busy_port_does_not_keep_the_others_from_listening() {
     assert_eq!(results[0].wanted, setup.addr);
     assert!(results[0].bound.as_ref().unwrap_err().contains(&setup.addr.port().to_string()));
     assert!(results[1].bound.is_ok());
+}
+
+/// As `nc -N` and some scripts do: they have nothing more to say, but want the answer.
+#[tokio::test]
+async fn a_client_that_only_stops_speaking_gets_its_answer() {
+    let setup = Setup::new().await;
+    let server = TestServer::plain(Script::Chunks(vec![(Duration::from_millis(300), OK.to_vec())])).await;
+    let mut client = setup.client().await;
+    client.write_all(format!("GET http://{}/ HTTP/1.1\r\n\r\n", server.addr()).as_bytes()).await.unwrap();
+    client.shutdown().await.unwrap();
+    assert_eq!(read(&mut client, OK.len()).await, OK);
+    setup.row_when(1, State::Done).await;
+}
+
+#[tokio::test]
+async fn other_listeners_do_not_disturb_what_is_running() {
+    let mut setup = Setup::new().await;
+    let server = TestServer::plain(endless()).await;
+    let mut client = setup.client().await;
+    client.write_all(format!("GET http://{}/ HTTP/1.1\r\n\r\n", server.addr()).as_bytes()).await.unwrap();
+    let Script::Chunks(pieces) = endless() else { unreachable!() };
+    read(&mut client, pieces[0].1.len()).await;
+
+    let more = setup.proxy.listen(vec![setup.addr, "127.0.0.1:0".parse().unwrap()]).await;
+    assert_eq!(more[0].bound, Ok(setup.addr));
+    // Without its listener it goes on as well, but nobody new gets in.
+    setup.proxy.listen(vec![more[1].bound.clone().unwrap()]).await;
+    assert!(tokio::net::TcpStream::connect(setup.addr).await.is_err());
+    assert_eq!(read(&mut client, pieces[1].1.len()).await, pieces[1].1);
+    // And it can have its port back.
+    assert_eq!(setup.proxy.listen(vec![setup.addr]).await[0].bound, Ok(setup.addr));
 }

@@ -3,7 +3,7 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
-use semi_core::browser::{BrowserError, arguments, find_browsers};
+use semi_core::browser::{BrowserError, arguments, find_browsers, profile};
 use semi_core::engine::{Engine, Event};
 use semi_core::store::State;
 use semi_testserver::{Script, TestServer, TlsOptions};
@@ -89,4 +89,13 @@ fn a_real_browser_goes_through_the_proxy() {
         let row = engine.page(0, 1000).into_iter().find(|row| row.target == "/visited").expect("a row");
         assert_eq!((row.tls, row.host.as_str(), row.status, row.state), (true, "localhost", Some(200), State::Done));
     }
+}
+
+/// A browser that is open keeps the proxy with which it was started, whatever it is told later.
+#[test]
+fn every_port_has_a_profile_of_its_own() {
+    let folder = Path::new("/data");
+    let one = profile(folder, "127.0.0.1:8080".parse().unwrap());
+    assert_eq!(one, folder.join("browser").join("8080"));
+    assert_ne!(one, profile(folder, "127.0.0.1:8081".parse().unwrap()));
 }

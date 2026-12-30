@@ -101,15 +101,18 @@ async fn first_to_speak(client: &mut Connection, place: &Place) -> Speaker {
     // If the server cannot be reached, the client learns that once it has said what it wants.
     let mut server = connect_tcp(&place.host, place.port).await.ok().map(Connection::new);
     let answer = async {
-        match &mut server {
-            Some(server) => read_more(&mut server.stream, &mut server.buffer).await,
-            None => std::future::pending().await,
+        if let Some(server) = &mut server
+            && read_more(&mut server.stream, &mut server.buffer).await > 0
+        {
+            return;
         }
+        // It is not there, or did not want to wait any longer. There will be another connection when there is something to say.
+        std::future::pending().await
     };
     let from_client = tokio::select! {
         biased;
         size = read_more(&mut client.stream, &mut client.buffer) => Some(size),
-        _ = answer => None,
+        () = answer => None,
     };
     match (from_client, server) {
         (Some(1..), _) => Speaker::Client,

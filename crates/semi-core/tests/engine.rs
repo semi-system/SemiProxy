@@ -352,3 +352,48 @@ fn the_certificate_can_be_exported() {
     let der = std::fs::read(folder.join("a.der")).unwrap();
     assert_eq!(openssl::x509::X509::from_der(&der).unwrap().to_pem().unwrap(), pem.as_bytes());
 }
+
+#[test]
+fn listening_nowhere_is_told() {
+    let setup = setup();
+    assert_eq!(setup.listen(&[any()]).len(), 1);
+    assert_eq!(setup.listen(&[]), []);
+}
+
+#[test]
+fn listening_again_at_the_same_place_ends_nothing() {
+    let setup = setup();
+    let proxy = setup.listen(&[any()])[0].clone().unwrap();
+    let silent = TcpListener::bind(any()).unwrap();
+    let mut client = TcpStream::connect(proxy).unwrap();
+    client.write_all(format!("GET http://{}/ HTTP/1.1\r\n\r\n", silent.local_addr().unwrap()).as_bytes()).unwrap();
+    setup.wait_for_count(1);
+    assert_eq!(setup.listen(&[proxy]), [Ok(proxy)]);
+    assert_eq!(setup.engine.page(0, 1)[0].state, State::Running);
+}
+
+#[test]
+fn opening_the_project_that_is_open_changes_nothing() {
+    let setup = setup();
+    let path = setup.folder.path().join("one.semi");
+    opened(&setup, setup.engine.save_as(&path)).unwrap();
+    setup.fill(3);
+    setup.wait_for_count(3);
+    assert_eq!(opened(&setup, setup.engine.open_project(&path)), Ok((path, false)));
+    setup.fill(1);
+    setup.wait_for_count(4);
+}
+
+#[test]
+fn a_part_of_something_compressed_is_not_called_damaged() {
+    let setup = setup();
+    let proxy = setup.listen(&[any()])[0].clone().unwrap();
+    visit(proxy, b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: 100\r\n\r\n\x1f\x8b\x08");
+    setup.wait(|_| setup.engine.page(0, 1).first().filter(|row| row.state == State::Aborted).map(|_| ()));
+    let request = setup.engine.load_message(1, Side::Response);
+    let note = setup.wait(|event| match event {
+        Event::MessageReady { request: number, view, .. } if number == request => Some(view.note),
+        _ => None,
+    });
+    assert_eq!(note, "The server closed the connection before the end");
+}

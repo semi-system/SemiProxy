@@ -223,8 +223,8 @@ async fn receive(
             Ok(progress) => (progress.consumed, progress.done),
             Err(_) => {
                 answer.problem = Some("The answer has a chunk that is not valid".into());
+                part.extend(reader.unread(buffer));
                 reader = BodyReader::new(Framing::UntilClose);
-                part.clone_from(buffer);
                 (buffer.len(), false)
             }
         };

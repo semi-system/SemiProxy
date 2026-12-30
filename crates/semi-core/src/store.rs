@@ -122,6 +122,8 @@ pub struct Row {
     pub duration_ms: Option<u32>,
     pub state: State,
     pub error: Option<String>,
+    /// Why a browser would not trust the certificate of the server.
+    pub verify_error: Option<String>,
 }
 
 impl Row {
@@ -185,6 +187,8 @@ pub enum Change {
     Rows(Vec<u64>),
     /// Something could not be written. Told once.
     Problem(String),
+    /// Everything is written again, but what was lost is lost.
+    Solved,
 }
 
 type Observer = Arc<dyn Fn(Change) + Send + Sync>;
@@ -196,7 +200,7 @@ pub struct Store {
     next: AtomicU64,
     count: AtomicU64,
     /// Gives its connection back at the end.
-    writer: Option<JoinHandle<Connection>>,
+    writer: Mutex<Option<JoinHandle<Connection>>>,
 }
 
 struct Shared {
@@ -211,7 +215,8 @@ struct Place {
     path: PathBuf,
     temporary: bool,
     reader: Connection,
-    lock: Lock,
+    /// Gone once the project is closed.
+    lock: Option<Lock>,
 }
 
 enum Job {
@@ -235,7 +240,7 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Store {
     /// A project that is gone once it is closed, unless it is saved.
     pub fn create_temp(folder: &Path) -> Result<Store, StoreError> {
-        std::fs::create_dir_all(folder)?;
+        create_private_folder(folder)?;
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_nanos());
         let path = folder.join(format!("temporary-{now}-{}.semi", std::process::id()));
         let lock = Lock::take(&path)?;
@@ -272,7 +277,7 @@ impl Store {
             connection.query_row("SELECT coalesce(max(id), 0), count(*) FROM exchange", [], |row| Ok((row.get(0)?, row.get(1)?)))?;
         let reader = connect_reader(&path)?;
         let shared = Arc::new(Shared {
-            place: Mutex::new(Place { path, temporary, reader, lock }),
+            place: Mutex::new(Place { path, temporary, reader, lock: Some(lock) }),
             body_limit: AtomicU64::new(DEFAULT_BODY_LIMIT),
             problem: Mutex::default(),
             observer: Mutex::default(),
@@ -289,7 +294,7 @@ impl Store {
             waiting: Arc::new(Semaphore::new(MAX_WAITING as usize)),
             next: AtomicU64::new(last.cast_unsigned() + 1),
             count: AtomicU64::new(count.cast_unsigned()),
-            writer: Some(writer),
+            writer: Mutex::new(Some(writer)),
         })
     }
 
@@ -405,7 +410,7 @@ impl Store {
         let place = locked(&self.shared.place);
         let mut statement = place.reader.prepare_cached(
             "SELECT id, host, port, tls, method, target, edited, status, length, mime, title, notes, color, tls_version, ip,
-                    started_ms, duration_ms, state, error, params FROM exchange WHERE id = ?1",
+                    started_ms, duration_ms, state, error, params, verify_error FROM exchange WHERE id = ?1",
         )?;
         let mut rows = Vec::with_capacity(ids.len());
         for id in ids {
@@ -457,8 +462,16 @@ impl Store {
 
 impl Drop for Store {
     fn drop(&mut self) {
+        self.close();
+    }
+}
+
+impl Store {
+    /// Writes everything and lets go of the file, although somebody may still hold the store. Nothing can be read or written then.
+    pub fn close(&self) {
+        let Some(writer) = locked(&self.writer).take() else { return };
         self.send(Job::Close, None);
-        let connection = self.writer.take().and_then(|writer| writer.join().ok());
+        let connection = writer.join().ok();
         let mut place = locked(&self.shared.place);
         // Only one that may write tidies up as the last, so that a single file remains.
         if let Ok(nothing) = Connection::open_in_memory() {
@@ -468,6 +481,7 @@ impl Drop for Store {
         if place.temporary {
             remove_project(&place.path);
         }
+        place.lock = None;
     }
 }
 
@@ -498,6 +512,24 @@ impl Drop for Lock {
     }
 }
 
+/// Projects hold what their owner has typed and what servers have trusted them with.
+fn create_private_folder(folder: &Path) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(folder)
+}
+
+/// An empty file that only its owner can read. SQLite gives the files beside it the same permissions.
+fn create_private(path: &Path) -> std::io::Result<()> {
+    let mut options = File::options();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path).map(drop)
+}
+
 fn beside(path: &Path, ending: &str) -> PathBuf {
     let mut name = path.as_os_str().to_owned();
     name.push(ending);
@@ -526,9 +558,9 @@ fn check_header(path: &Path) -> Result<(), StoreError> {
 }
 
 fn connect(path: &Path, create: bool) -> Result<Connection, StoreError> {
-    let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     if create {
-        flags |= OpenFlags::SQLITE_OPEN_CREATE;
+        create_private(path)?;
     }
     let connection = Connection::open_with_flags(path, flags)?;
     connection.pragma_update(None, "journal_mode", "WAL")?;
@@ -587,6 +619,7 @@ fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
         },
         error: row.get(18)?,
         params: row.get(19)?,
+        verify_error: row.get(20)?,
     })
 }
 
@@ -667,8 +700,10 @@ impl Writer {
             if committed.is_err() {
                 let _ = self.connection.execute_batch("ROLLBACK");
             }
-            if let Err(error) = result.and(committed.map_err(StoreError::from)) {
-                self.report(&error);
+            match result.and(committed.map_err(StoreError::from)) {
+                Err(error) => self.report(&error),
+                Ok(()) if !self.changed.is_empty() && locked(&self.shared.problem).take().is_some() => self.tell(Change::Solved),
+                Ok(()) => {}
             }
             let changed = std::mem::take(&mut self.changed);
             if !changed.is_empty() {
@@ -846,7 +881,10 @@ impl Writer {
         let reader = connect_reader(path)?;
 
         let old_connection = std::mem::replace(&mut self.connection, connection);
-        let old = std::mem::replace(&mut *locked(&self.shared.place), Place { path: path.to_owned(), temporary: false, reader, lock });
+        let old = std::mem::replace(
+            &mut *locked(&self.shared.place),
+            Place { path: path.to_owned(), temporary: false, reader, lock: Some(lock) },
+        );
         let Place { path, temporary, reader, lock } = old;
         drop(reader);
         drop(old_connection); // As in `Store::drop`.
@@ -859,6 +897,8 @@ impl Writer {
 
     fn copy_to(&self, unfinished: &Path, path: &Path) -> Result<(), StoreError> {
         let name = unfinished.to_str().ok_or_else(|| StoreError::Io("The name of the file is not valid Unicode".into()))?;
+        // It takes a file that is there if it is empty.
+        create_private(unfinished)?;
         self.connection.execute("VACUUM INTO ?1", [name])?;
         File::options().write(true).open(unfinished)?.sync_all()?;
         remove_project(path);

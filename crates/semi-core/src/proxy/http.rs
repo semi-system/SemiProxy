@@ -3,7 +3,7 @@
 use std::future::poll_fn;
 use std::pin::pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::task::Poll;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -17,6 +17,8 @@ use crate::store::{Finish, Side, Start, State, Store};
 
 /// How long a client may take to say what it wants.
 const HEAD_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long a client that has closed its side is still taken to be there, while nothing comes for it.
+const AFTER_GOODBYE: Duration = Duration::from_secs(10);
 /// What a client may send ahead while its last request is still being answered.
 const MAX_AHEAD: usize = 64 * 1024;
 
@@ -290,6 +292,7 @@ async fn relay(
     let (mut client_read, mut client_write) = split(&mut client.stream);
     let (mut server_read, mut server_write) = split(&mut server.stream);
     let sent = AtomicBool::new(false);
+    let came = AtomicU64::new(0);
 
     let sending = async {
         let mut reader = BodyReader::new(framing);
@@ -315,10 +318,21 @@ async fn relay(
                 }
             }
         }
-        // Nothing is left to do but to notice when the client leaves.
+        // Nothing is left to do but to notice when the client leaves. Some only have nothing more to say and want the answer. They
+        // cannot be told from those that have left, but whoever has left does not get what comes for them.
         while client.buffer.len() < MAX_AHEAD {
-            if read_more(&mut client_read, &mut client.buffer).await == 0 {
-                return;
+            client.buffer.reserve(4096);
+            match client_read.read_buf(&mut client.buffer).await {
+                Ok(0) if sent.load(Ordering::Relaxed) => {
+                    let mut before = None;
+                    while before != Some(came.load(Ordering::Relaxed)) {
+                        before = Some(came.load(Ordering::Relaxed));
+                        tokio::time::sleep(AFTER_GOODBYE).await;
+                    }
+                    return;
+                }
+                Ok(1..) => {}
+                _ => return,
             }
         }
         std::future::pending::<()>().await;
@@ -355,10 +369,12 @@ async fn relay(
                 Err(error) => {
                     // The client gets all of it nevertheless, and may make more sense of it.
                     fault = Some(describe(error));
+                    body.extend(reader.unread(&server.buffer));
                     reader = BodyReader::new(Framing::UntilClose);
                     (server.buffer.len(), false)
                 }
             };
+            came.fetch_add(consumed as u64, Ordering::Relaxed);
             pass_on(&mut client_write, &server.buffer[..consumed]).await?;
             server.buffer.drain(..consumed);
             if !body.is_empty() {

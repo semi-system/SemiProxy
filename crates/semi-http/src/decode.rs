@@ -33,10 +33,7 @@ pub fn decode_body(content_encoding: Option<&[u8]>, body: &[u8], limit: usize) -
             "deflate" if is_zlib(&input) => read(flate2::read::ZlibDecoder::new(&input[..]), limit),
             "deflate" => read(flate2::read::DeflateDecoder::new(&input[..]), limit),
             "br" => read(brotli::Decompressor::new(&input[..], 4096), limit),
-            "zstd" => match ruzstd::decoding::StreamingDecoder::new(&input[..]) {
-                Ok(reader) => read(reader, limit),
-                Err(_) => (Vec::new(), Some(Problem::Corrupt)),
-            },
+            "zstd" => read_zstd(&input, limit),
             _ => {
                 decoded.bytes = input;
                 decoded.problem.get_or_insert(Problem::UnknownEncoding(name));
@@ -47,6 +44,20 @@ pub fn decode_body(content_encoding: Option<&[u8]>, body: &[u8], limit: usize) -
         decoded.problem = decoded.problem.or(problem);
     }
     decoded
+}
+
+/// There can be several frames, one after the other.
+fn read_zstd(mut input: &[u8], limit: usize) -> (Vec<u8>, Option<Problem>) {
+    let mut out = Vec::new();
+    while !input.is_empty() {
+        let Ok(mut frame) = ruzstd::decoding::StreamingDecoder::new(&mut input) else { return (out, Some(Problem::Corrupt)) };
+        let (part, problem) = read(&mut frame, limit - out.len());
+        out.extend_from_slice(&part);
+        if problem.is_some() {
+            return (out, problem);
+        }
+    }
+    (out, None)
 }
 
 fn is_zlib(data: &[u8]) -> bool {
@@ -70,6 +81,9 @@ fn read(mut reader: impl Read, limit: usize) -> (Vec<u8>, Option<Problem>) {
     }
 }
 
+/// Deeper than this nothing is indented any further. Otherwise a few bytes from a server could become gigabytes.
+const DEEPEST: usize = 32;
+
 /// JSON with one value in a line. Only the space between the values changes, not how they are written. Anything else stays as it is.
 pub fn pretty_body(body: &[u8]) -> Vec<u8> {
     let text = body.trim_ascii();
@@ -81,7 +95,7 @@ pub fn pretty_body(body: &[u8]) -> Vec<u8> {
     let mut at = 0;
     let line = |out: &mut Vec<u8>, depth: usize| {
         out.push(b'\n');
-        out.resize(out.len() + depth * 2, b' ');
+        out.resize(out.len() + depth.min(DEEPEST) * 2, b' ');
     };
     while at < text.len() {
         let byte = text[at];

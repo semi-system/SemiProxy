@@ -85,8 +85,8 @@ impl CertAuthority {
 
     fn make_acceptor(&self, host: &str) -> Result<SslAcceptor, ErrorStack> {
         let mut builder = SslAcceptor::mozilla_intermediate(SslMethod::tls_server())?;
-        // Old programs are looked into as well.
-        builder.clear_options(SslOptions::NO_TLSV1 | SslOptions::NO_TLSV1_1);
+        // Old programs are looked into as well, and those that only know the newest version.
+        builder.clear_options(SslOptions::NO_TLSV1 | SslOptions::NO_TLSV1_1 | SslOptions::NO_TLSV1_3);
         builder.set_min_proto_version(Some(SslVersion::TLS1))?;
         builder.set_cipher_list("ALL:!aNULL:!eNULL:@SECLEVEL=0")?;
         builder.set_private_key(&self.leaf_key)?;

@@ -36,6 +36,8 @@ mod ffi {
         duration_ms: i64,
         state: StateItem,
         error: String,
+        /// Why the certificate of the server is not trusted, or empty.
+        verify_error: String,
     }
 
     enum StateItem {
@@ -79,6 +81,7 @@ mod ffi {
         RowChanged,
         Listening,
         StoreProblem,
+        StoreSolved,
         FilterFailed,
         MessageReady,
         ProjectOpened,
@@ -334,6 +337,7 @@ fn row_item(row: Row) -> RowItem {
             State::Failed => StateItem::Failed,
         },
         error: row.error.unwrap_or_default(),
+        verify_error: row.verify_error.unwrap_or_default(),
     }
 }
 
@@ -369,6 +373,7 @@ fn event_item(event: Event) -> EventItem {
             item.kind = EventKind::StoreProblem;
             item.text = text;
         }
+        Event::StoreSolved => item.kind = EventKind::StoreSolved,
         Event::FilterFailed(text) => {
             item.kind = EventKind::FilterFailed;
             item.text = text;
