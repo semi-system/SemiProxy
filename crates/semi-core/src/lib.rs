@@ -7,6 +7,7 @@ pub mod compare;
 pub mod curl;
 pub mod engine;
 pub mod filter;
+mod http2;
 pub mod intruder;
 pub mod proxy;
 pub mod repeater;

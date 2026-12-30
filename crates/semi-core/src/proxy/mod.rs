@@ -1,5 +1,6 @@
 //! Listens for browsers and hands on what they ask for, byte by byte, while the store keeps a copy.
 
+mod client_hello;
 pub(crate) mod connect;
 pub(crate) mod http;
 pub mod intercept;
@@ -7,6 +8,7 @@ mod tunnel;
 
 use std::io;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
 
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -16,13 +18,22 @@ use tokio::task::{JoinHandle, JoinSet};
 
 use self::intercept::Interceptor;
 use crate::ca::CertAuthority;
+use crate::http2::{Trouble, in_chunks};
 use crate::store::Store;
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct ProxyConfig {
     pub listen: Vec<SocketAddr>,
     /// Hosts whose TLS is not opened: a name, or `*.` and a name for everything below it.
     pub passthrough: Vec<String>,
+    /// Whether HTTP/2 is spoken with those that can.
+    pub http2: bool,
+}
+
+impl Default for ProxyConfig {
+    fn default() -> ProxyConfig {
+        ProxyConfig { listen: Vec::new(), passthrough: Vec::new(), http2: true }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,6 +79,7 @@ pub(crate) struct Context {
     ca: Arc<CertAuthority>,
     interceptor: Arc<Interceptor>,
     passthrough: RwLock<Vec<String>>,
+    http2: AtomicBool,
 }
 
 pub(crate) trait Stream: AsyncRead + AsyncWrite + Unpin + Send {}
@@ -77,11 +89,23 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send> Stream for T {}
 pub(crate) struct Connection {
     pub(crate) stream: Box<dyn Stream>,
     pub(crate) buffer: Vec<u8>,
+    /// Set if it is a stream of HTTP/2, where bodies always are in chunks. What went wrong with it can be read here.
+    pub(crate) http2: Option<Trouble>,
 }
 
 impl Connection {
     fn new(stream: impl Stream + 'static) -> Connection {
-        Connection { stream: Box::new(stream), buffer: Vec::new() }
+        Connection { stream: Box::new(stream), buffer: Vec::new(), http2: None }
+    }
+
+    /// Why it has closed, if that is known.
+    pub(crate) fn trouble(&self) -> Option<String> {
+        self.http2.as_ref()?.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// A message as it has to be written to it.
+    pub(crate) fn message(&self, head: &[u8], body: &[u8]) -> Vec<u8> {
+        if self.http2.is_some() { [head, &in_chunks(body)].concat() } else { [head, body].concat() }
     }
 }
 
@@ -89,7 +113,13 @@ impl Proxy {
     /// Starts everything that can be started. A port that is taken does not keep the others from working.
     pub async fn start(config: ProxyConfig, services: Services) -> (Proxy, Vec<ListenResult>) {
         let Services { store, ca, interceptor } = services;
-        let context = Arc::new(Context { store, ca, interceptor, passthrough: RwLock::new(config.passthrough) });
+        let context = Arc::new(Context {
+            store,
+            ca,
+            interceptor,
+            passthrough: RwLock::new(config.passthrough),
+            http2: AtomicBool::new(config.http2),
+        });
         let mut proxy = Proxy { context, listeners: Vec::new(), retired: Vec::new() };
         let results = proxy.listen(config.listen).await;
         (proxy, results)
@@ -139,6 +169,10 @@ impl Proxy {
     /// For connections from now on.
     pub fn set_passthrough(&self, hosts: Vec<String>) {
         *self.context.passthrough.write().unwrap_or_else(PoisonError::into_inner) = hosts;
+    }
+
+    pub fn set_http2(&self, on: bool) {
+        self.context.http2.store(on, Ordering::Relaxed);
     }
 
     /// Ends every connection. What was running is kept as aborted.
@@ -195,7 +229,7 @@ async fn accept(listener: TcpListener, context: Arc<Context>, mut phase: watch::
             accepted = next => match accepted {
                 Ok((stream, _)) => {
                     let _ = stream.set_nodelay(true);
-                    connections.spawn(http::serve(context.clone(), Connection::new(stream), http::Via::Proxy));
+                    connections.spawn(http::serve(context.clone(), Connection::new(stream), http::Via::Proxy, None));
                 }
                 // Too many open files, for example. Asking again at once would only keep the computer busy.
                 Err(_) => tokio::time::sleep(std::time::Duration::from_millis(100)).await,

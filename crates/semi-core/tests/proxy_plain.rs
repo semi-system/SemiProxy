@@ -245,7 +245,7 @@ async fn stopping_ends_what_is_running() {
 #[tokio::test]
 async fn a_busy_port_does_not_keep_the_others_from_listening() {
     let setup = Setup::new().await;
-    let config = ProxyConfig { listen: vec![setup.addr, "127.0.0.1:0".parse().unwrap()], passthrough: vec![] };
+    let config = ProxyConfig { listen: vec![setup.addr, "127.0.0.1:0".parse().unwrap()], ..ProxyConfig::default() };
     let (_proxy, results) =
         Proxy::start(config, Services { store: setup.store.clone(), ca: setup.ca.clone(), interceptor: Arc::default() }).await;
     assert_eq!(results[0].wanted, setup.addr);

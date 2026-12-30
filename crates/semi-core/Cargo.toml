@@ -11,7 +11,10 @@ workspace = true
 
 [dependencies]
 base64.workspace = true
+bytes.workspace = true
 flate2.workspace = true
+h2.workspace = true
+http.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 semi-http.workspace = true
@@ -27,3 +30,6 @@ tokio-openssl.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 semi-testserver.workspace = true
 tempfile.workspace = true
+bytes.workspace = true
+h2.workspace = true
+http.workspace = true

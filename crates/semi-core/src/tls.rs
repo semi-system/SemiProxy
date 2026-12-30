@@ -23,6 +23,16 @@ pub struct TlsInfo {
     pub version: String,
     /// Why a browser would not trust the server.
     pub verify_error: Option<String>,
+    /// Whether it wants to speak HTTP/2.
+    pub http2: bool,
+}
+
+/// What a server may choose from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Offer {
+    Http1,
+    Http2,
+    Both,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,20 +74,24 @@ static CONNECTOR: LazyLock<Result<SslConnector, ErrorStack>> = LazyLock::new(|| 
     builder.set_cipher_list("ALL:!aNULL:!eNULL:@SECLEVEL=0")?;
     // Many servers just close the connection at the end of a body, and old ones know nothing of safe renegotiation.
     builder.set_options(IGNORE_UNEXPECTED_EOF | LEGACY_SERVER_CONNECT);
-    builder.set_alpn_protos(b"\x08http/1.1")?;
     Ok(builder.build())
 });
 
 /// `host` is a name or an address without brackets.
 pub async fn connect_tls(stream: TcpStream, host: &str) -> Result<(SslStream<TcpStream>, TlsInfo), TlsError> {
-    connect_tls_as(stream, host).await
+    connect_tls_as(stream, host, Offer::Http1).await
 }
 
 /// The same, but the name may be empty: then the server is told none.
-pub async fn connect_tls_as(stream: TcpStream, name: &str) -> Result<(SslStream<TcpStream>, TlsInfo), TlsError> {
+pub async fn connect_tls_as(stream: TcpStream, name: &str, offer: Offer) -> Result<(SslStream<TcpStream>, TlsInfo), TlsError> {
     let connector = CONNECTOR.as_ref().map_err(|error| TlsError::Handshake(error.to_string()))?;
     let named = !name.is_empty();
-    let ssl = connector.configure()?.use_server_name_indication(named).verify_hostname(named).into_ssl(name)?;
+    let mut ssl = connector.configure()?.use_server_name_indication(named).verify_hostname(named).into_ssl(name)?;
+    ssl.set_alpn_protos(match offer {
+        Offer::Http1 => b"\x08http/1.1",
+        Offer::Http2 => b"\x02h2",
+        Offer::Both => b"\x02h2\x08http/1.1",
+    })?;
     let mut stream = SslStream::new(ssl, stream)?;
     match tokio::time::timeout(CONNECT_TIMEOUT, Pin::new(&mut stream).connect()).await {
         Err(_) => return Err(TlsError::Timeout),
@@ -87,6 +101,7 @@ pub async fn connect_tls_as(stream: TcpStream, name: &str) -> Result<(SslStream<
     let result = stream.ssl().verify_result();
     let info = TlsInfo {
         version: stream.ssl().version_str().to_owned(),
+        http2: stream.ssl().selected_alpn_protocol() == Some(b"h2"),
         verify_error: (result != X509VerifyResult::OK).then(|| result.error_string().to_owned()),
     };
     Ok((stream, info))

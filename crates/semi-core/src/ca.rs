@@ -32,7 +32,7 @@ pub struct CertAuthority {
     key: PKey<Private>,
     /// One for all sites: making a key for each would only take time.
     leaf_key: PKey<Private>,
-    acceptors: Mutex<HashMap<String, SslAcceptor>>,
+    acceptors: Mutex<HashMap<(String, bool), SslAcceptor>>,
 }
 
 impl CertAuthority {
@@ -70,20 +70,21 @@ impl CertAuthority {
     }
 
     /// What answers the browser in place of `host`, which is a name or an address without brackets.
-    pub fn acceptor(&self, host: &str) -> Result<SslAcceptor, ErrorStack> {
+    /// It speaks HTTP/2 if that is wanted and the client can.
+    pub fn acceptor(&self, host: &str, http2: bool) -> Result<SslAcceptor, ErrorStack> {
         let mut acceptors = self.acceptors.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(acceptor) = acceptors.get(host) {
+        if let Some(acceptor) = acceptors.get(&(host.to_owned(), http2)) {
             return Ok(acceptor.clone());
         }
-        let acceptor = self.make_acceptor(host)?;
+        let acceptor = self.make_acceptor(host, http2)?;
         if acceptors.len() >= CACHED_HOSTS {
             acceptors.clear();
         }
-        acceptors.insert(host.to_owned(), acceptor.clone());
+        acceptors.insert((host.to_owned(), http2), acceptor.clone());
         Ok(acceptor)
     }
 
-    fn make_acceptor(&self, host: &str) -> Result<SslAcceptor, ErrorStack> {
+    fn make_acceptor(&self, host: &str, http2: bool) -> Result<SslAcceptor, ErrorStack> {
         let mut builder = SslAcceptor::mozilla_intermediate(SslMethod::tls_server())?;
         // Old programs are looked into as well, and those that only know the newest version.
         builder.clear_options(SslOptions::NO_TLSV1 | SslOptions::NO_TLSV1_1 | SslOptions::NO_TLSV1_3);
@@ -94,7 +95,8 @@ impl CertAuthority {
         builder.set_certificate(&leaf)?;
         // Browsers look for the authority in what they are shown.
         builder.add_extra_chain_cert(self.certificate.clone())?;
-        builder.set_alpn_select_callback(|_, offered| select_next_proto(b"\x08http/1.1", offered).ok_or(AlpnError::NOACK));
+        let known: &'static [u8] = if http2 { b"\x02h2\x08http/1.1" } else { b"\x08http/1.1" };
+        builder.set_alpn_select_callback(move |_, offered| select_next_proto(known, offered).ok_or(AlpnError::NOACK));
         Ok(builder.build())
     }
 

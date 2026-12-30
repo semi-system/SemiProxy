@@ -13,9 +13,9 @@ use tokio::task::JoinSet;
 
 use super::attack::{Attack, Kind, Shot};
 use super::payloads::PayloadSet;
-use crate::proxy::connect::{Place, Server, connect_as};
+use crate::proxy::connect::{Place, Server, connect};
 use crate::scope::Scope;
-use crate::sender::{Answer, Redirects, SendOptions, Target, exchange, prepare, send};
+use crate::sender::{Answer, Redirects, SendOptions, Target, exchange, offer, prepare, send};
 use crate::store::{DEFAULT_BODY_LIMIT, Store, StoreError};
 
 /// How much of a body is searched for matches.
@@ -371,7 +371,7 @@ async fn on_connection(work: &Work, request: &[u8], server: &mut Option<Server>,
     // It was not there any more, which says nothing about the request.
     let target = &work.config.target;
     let place = Place { host: target.host.clone(), port: target.port, tls: target.tls };
-    let mut fresh = connect_as(&place, target.sni.as_deref()).await?;
+    let mut fresh = connect(&place, target.sni.as_deref(), offer(request)).await?;
     let answer = exchange(&mut fresh.connection, request, &work.options, begun).await?;
     if answer.keep {
         *server = Some(fresh);

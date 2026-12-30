@@ -14,10 +14,12 @@ use semi_http::{
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, copy_bidirectional, split};
 use tokio::time::timeout;
 
-use super::connect::{Place, Server, connect};
+use super::connect::{Place, Server, Shared, connect};
 use super::intercept::{Held, Interceptor, LARGEST, Question, Verdict};
 use super::{Connection, Context, tunnel};
+use crate::http2::{END, in_chunks};
 use crate::store::{Finish, Side, Start, State, Store, kind_of};
+use crate::tls::Offer;
 
 /// How long a client may take to say what it wants.
 const HEAD_TIMEOUT: Duration = Duration::from_secs(60);
@@ -39,6 +41,8 @@ pub(crate) enum Via {
     Proxy,
     /// It believes to talk to this server.
     Tunnel(Place),
+    /// The same, and this is one of its streams of HTTP/2.
+    Stream(Arc<Shared>, Place),
 }
 
 /// Why an exchange did not come to its end.
@@ -151,9 +155,11 @@ impl Drop for Record {
 }
 
 /// Answers a client until one of the two has enough.
-pub(crate) async fn serve(context: Arc<Context>, mut client: Connection, via: Via) {
+///
+/// `first` is the server for its first request, if somebody has connected it already.
+pub(crate) async fn serve(context: Arc<Context>, mut client: Connection, via: Via, first: Option<Server>) {
     // The last server stays connected, as most requests go to the one before.
-    let mut last: Option<Server> = None;
+    let mut last = first;
     loop {
         let head = match timeout(HEAD_TIMEOUT, read_head(&mut client.stream, &mut client.buffer)).await {
             Ok(Ok(Some(head))) if head.request().is_some() => head,
@@ -168,7 +174,7 @@ pub(crate) async fn serve(context: Arc<Context>, mut client: Connection, via: Vi
             return tunnel::open(context, client, head).await;
         }
         let (place, head) = match &via {
-            Via::Tunnel(place) => (place.clone(), head),
+            Via::Tunnel(place) | Via::Stream(_, place) => (place.clone(), head),
             Via::Proxy => match parse_target(target) {
                 Some((place, path)) => {
                     let head = head.with_target(&path).without_header("Proxy-Connection");
@@ -183,6 +189,14 @@ pub(crate) async fn serve(context: Arc<Context>, mut client: Connection, via: Vi
 
         let mut record = Record::begin(&context.store, &place, &head).await;
         let framing = match request_framing(&head) {
+            // What the headers say about it does not matter there.
+            _ if client.http2.is_some() => {
+                let empty = client.buffer.starts_with(END);
+                if empty {
+                    client.buffer.drain(..END.len());
+                }
+                if empty { Framing::Empty } else { Framing::Chunked }
+            }
             Ok(framing) => framing,
             Err(_) => {
                 let text = "Nobody could tell where this request ends";
@@ -213,11 +227,19 @@ pub(crate) async fn serve(context: Arc<Context>, mut client: Connection, via: Vi
             {
                 waiting = None;
             }
-            let mut server = match waiting {
-                Some(server) => server,
-                None => {
+            let mut server = match (waiting, &via) {
+                (Some(server), _) => server,
+                (None, Via::Stream(shared, _)) => match shared.server().await {
+                    Ok((server, was_there)) => {
+                        // Once is enough: what is refused again will be refused the next time as well.
+                        reused &= was_there;
+                        server
+                    }
+                    Err(reason) => break Err((State::Failed, reason)),
+                },
+                (None, _) => {
                     reused = false;
-                    match connect(&place).await {
+                    match connect(&place, None, Offer::Http1).await {
                         Ok(server) => server,
                         Err(reason) => break Err((State::Failed, reason)),
                     }
@@ -242,10 +264,11 @@ pub(crate) async fn serve(context: Arc<Context>, mut client: Connection, via: Vi
                     return;
                 }
                 Err(Trouble::ServerLeft { silent: true }) => {
-                    break Err((State::Failed, "The server closed the connection without an answer".into()));
+                    let why = server.connection.trouble();
+                    break Err((State::Failed, why.unwrap_or_else(|| "The server closed the connection without an answer".into())));
                 }
                 Err(Trouble::ServerLeft { silent: false }) => {
-                    record.end(State::Aborted, Some(SERVER_LEFT.into())).await;
+                    record.end(State::Aborted, Some(server.connection.trouble().unwrap_or_else(|| SERVER_LEFT.into()))).await;
                     return close(client).await;
                 }
                 Err(Trouble::NotHttp) => break Err((State::Failed, NOT_HTTP.into())),
@@ -551,17 +574,24 @@ async fn relay(
     gate: &Gate<'_>,
 ) -> Result<Answer, Trouble> {
     let method = outgoing.head.request().map_or(&b"GET"[..], |(method, ..)| method);
+    let http2 = server.http2.is_some();
+    let first = match &outgoing.body {
+        Body::Ready(body) => server.message(&outgoing.raw, body),
+        Body::Coming(Framing::Empty) => server.message(&outgoing.raw, &[]),
+        Body::Coming(_) => outgoing.raw.clone(),
+    };
+    let to_client = client.http2.is_some();
     let (mut client_read, mut client_write) = split(&mut client.stream);
     let (mut server_read, mut server_write) = split(&mut server.stream);
     let sent = AtomicBool::new(false);
     let came = AtomicU64::new(0);
 
     let sending = async {
-        let (mut reader, ready) = match &outgoing.body {
-            Body::Coming(framing) => (BodyReader::new(*framing), &[][..]),
-            Body::Ready(body) => (BodyReader::new(Framing::Empty), body.as_slice()),
-        };
-        if server_write.write_all(&[&outgoing.raw, ready].concat()).await.is_ok() && server_write.flush().await.is_ok() {
+        let mut reader = BodyReader::new(match &outgoing.body {
+            Body::Coming(framing) => *framing,
+            Body::Ready(_) => Framing::Empty,
+        });
+        if server_write.write_all(&first).await.is_ok() && server_write.flush().await.is_ok() {
             loop {
                 let mut body = Vec::new();
                 let Ok(progress) = reader.feed(&client.buffer, &mut body) else { break };
@@ -588,7 +618,8 @@ async fn relay(
         while client.buffer.len() < MAX_AHEAD {
             client.buffer.reserve(4096);
             match client_read.read_buf(&mut client.buffer).await {
-                Ok(0) if sent.load(Ordering::Relaxed) => {
+                // A stream says for sure that nobody wants it any more.
+                Ok(0) if sent.load(Ordering::Relaxed) && !to_client => {
                     let mut before = None;
                     while before != Some(came.load(Ordering::Relaxed)) {
                         before = Some(came.load(Ordering::Relaxed));
@@ -618,6 +649,7 @@ async fn relay(
             }
         };
         let (framing, mut fault) = match response_framing(&answer, method) {
+            _ if http2 => (Framing::Chunked, None),
             Ok(framing) => (framing, None),
             Err(error) => (Framing::UntilClose, Some(describe(error))),
         };
@@ -631,7 +663,9 @@ async fn relay(
             Changed::Message(size, message) => {
                 server.buffer.drain(..size);
                 came.fetch_add(size as u64, Ordering::Relaxed);
-                pass_on(&mut client_write, &message).await?;
+                let (head, body) = message_parts(&message);
+                let body = if to_client { in_chunks(body) } else { body.to_vec() };
+                pass_on(&mut client_write, &[head, &body].concat()).await?;
                 return Ok(Answer { keep: open && fault.is_none(), upgraded: false, fault });
             }
             Changed::Head(head) => Some(head),
@@ -733,10 +767,11 @@ pub(crate) async fn refuse(mut client: Connection, status: &str, title: &str, te
         text = escape(text),
     );
     let head = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
-        page.len()
+        "HTTP/{version} {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        page.len(),
+        version = if client.http2.is_some() { "2" } else { "1.1" },
     );
-    let _ = client.stream.write_all(&[head.as_bytes(), page.as_bytes()].concat()).await;
+    let _ = client.stream.write_all(&client.message(head.as_bytes(), page.as_bytes())).await;
     close(client).await;
 }
 

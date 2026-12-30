@@ -4,11 +4,13 @@ use std::io;
 use std::time::Duration;
 
 use tokio::net::TcpStream;
+use tokio::sync::Mutex;
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
-use super::Connection;
-use crate::tls::{CONNECT_TIMEOUT, TlsInfo, connect_tls_as};
+use super::{Connection, Stream};
+use crate::http2::Session;
+use crate::tls::{CONNECT_TIMEOUT, Offer, TlsError, TlsInfo, connect_tls_as};
 
 /// How long an address may take before the next one is tried beside it.
 const HEAD_START: Duration = Duration::from_millis(250);
@@ -27,28 +29,85 @@ impl Place {
     }
 }
 
+impl Place {
+    /// As it stands in the address of a request, without a port that everybody knows.
+    fn authority(&self) -> String {
+        self.url(b"/").split('/').nth(2).unwrap_or_default().to_owned()
+    }
+}
+
 pub(crate) struct Server {
     pub connection: Connection,
     pub place: Place,
     pub ip: String,
     pub tls: Option<TlsInfo>,
-}
-
-pub(crate) async fn connect(place: &Place) -> Result<Server, String> {
-    connect_as(place, None).await
+    /// For more requests at the same time, if it speaks HTTP/2.
+    pub session: Option<Session>,
 }
 
 /// `sni` is the name in the TLS handshake if it is not the host, or empty for none.
-pub(crate) async fn connect_as(place: &Place, sni: Option<&str>) -> Result<Server, String> {
+pub(crate) async fn connect(place: &Place, sni: Option<&str>, offer: Offer) -> Result<Server, String> {
     let stream = connect_tcp(&place.host, place.port).await?;
     let ip = stream.peer_addr().map_or(String::new(), |addr| addr.ip().to_canonical().to_string());
-    let (connection, tls) = if place.tls {
-        let (stream, info) = connect_tls_as(stream, sni.unwrap_or(&place.host)).await.map_err(|error| error.to_string())?;
-        (Connection::new(stream), Some(info))
+    let (stream, tls): (Box<dyn Stream>, _) = if place.tls {
+        let secured = connect_tls_as(stream, sni.unwrap_or(&place.host), offer).await;
+        let (stream, info) = secured.map_err(|error| match error {
+            TlsError::Handshake(why) if offer == Offer::Http2 && why.contains("no application protocol") => NO_HTTP2.into(),
+            error => error.to_string(),
+        })?;
+        (Box::new(stream), Some(info))
     } else {
-        (Connection::new(stream), None)
+        (Box::new(stream), None)
     };
-    Ok(Server { connection, place: place.clone(), ip, tls })
+    // Without TLS nobody chooses, and both have to know before.
+    let http2 = tls.as_ref().map_or(offer == Offer::Http2, |info| info.http2);
+    if offer == Offer::Http2 && !http2 {
+        return Err(NO_HTTP2.into());
+    }
+    let place = place.clone();
+    if http2 {
+        let session = Session::begin(stream, place.authority(), place.tls).await?;
+        return Ok(Server { connection: session.open(), place, ip, tls, session: Some(session) });
+    }
+    Ok(Server { connection: Connection { stream, buffer: Vec::new(), http2: None }, place, ip, tls, session: None })
+}
+
+const NO_HTTP2: &str = "The server does not speak HTTP/2. Change HTTP/2 in the first line to HTTP/1.1 to send it with that";
+
+/// The one connection to a server that all streams of a client share.
+pub(crate) struct Shared {
+    place: Place,
+    server: Mutex<Option<Known>>,
+}
+
+struct Known {
+    session: Session,
+    ip: String,
+    tls: Option<TlsInfo>,
+}
+
+impl Shared {
+    pub fn new(server: Server) -> Shared {
+        let Server { place, ip, tls, session, .. } = server;
+        Shared { place, server: Mutex::new(session.map(|session| Known { session, ip, tls })) }
+    }
+
+    /// Something to send a request on, and whether it was there already. If it was closed, there is a new one.
+    pub async fn server(&self) -> Result<(Server, bool), String> {
+        let mut server = self.server.lock().await;
+        let reused = match &*server {
+            Some(known) => known.session.is_open().await,
+            None => false,
+        };
+        if !reused {
+            *server = None;
+            let Server { ip, tls, session, .. } = connect(&self.place, None, Offer::Http2).await?;
+            *server = session.map(|session| Known { session, ip, tls });
+        }
+        let Some(Known { session, ip, tls }) = &*server else { return Err(NO_HTTP2.into()) };
+        let connection = session.open();
+        Ok((Server { connection, place: self.place.clone(), ip: ip.clone(), tls: tls.clone(), session: None }, reused))
+    }
 }
 
 pub(crate) async fn connect_tcp(host: &str, port: u16) -> Result<TcpStream, String> {

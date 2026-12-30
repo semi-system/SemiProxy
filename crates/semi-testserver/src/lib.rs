@@ -1,5 +1,7 @@
 //! Servers on this computer for tests. They keep every byte they are sent and answer with exactly what they are told to.
 
+mod http2;
+
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -11,7 +13,7 @@ use openssl::ec::{EcGroup, EcKey};
 use openssl::hash::MessageDigest;
 use openssl::nid::Nid;
 use openssl::pkey::PKey;
-use openssl::ssl::{NameType, Ssl, SslContext, SslMethod, SslVersion};
+use openssl::ssl::{AlpnError, NameType, Ssl, SslContext, SslMethod, SslVersion, select_next_proto};
 use openssl::x509::extension::SubjectAlternativeName;
 use openssl::x509::{X509Builder, X509NameBuilder};
 use semi_http::{BodyReader, parse_head, request_framing};
@@ -41,6 +43,12 @@ pub struct TlsOptions {
     /// The newest version that it knows.
     pub newest: Option<SslVersion>,
     pub expired: bool,
+    /// Speaks HTTP/2 with those that can. Then `received` has every request for itself, written as in HTTP/1.
+    pub http2: bool,
+    /// Speaks nothing else.
+    pub only_http2: bool,
+    /// What comes after every body with HTTP/2.
+    pub trailers: Vec<(&'static str, &'static str)>,
 }
 
 pub struct TestServer {
@@ -70,6 +78,7 @@ impl TestServer {
         let listener = TcpListener::bind(address).await.expect("a free port");
         let addr = listener.local_addr().expect("an address");
         let received = Arc::new(Mutex::new(Vec::new()));
+        let trailers = options.as_ref().map(|options| options.trailers.clone()).unwrap_or_default();
         let (context, certificate) = match options.map(|options| tls_context(&options)) {
             Some((context, certificate)) => (Some(context), certificate),
             None => (None, Vec::new()),
@@ -78,7 +87,7 @@ impl TestServer {
         let (all, seen) = (received.clone(), names.clone());
         let task = tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
-                let (script, context, all, seen) = (script.clone(), context.clone(), all.clone(), seen.clone());
+                let (script, context, all, seen, trailers) = (script.clone(), context.clone(), all.clone(), seen.clone(), trailers.clone());
                 tokio::spawn(async move {
                     let _ = stream.set_nodelay(true);
                     match context {
@@ -89,7 +98,11 @@ impl TestServer {
                             if Pin::new(&mut stream).accept().await.is_ok() {
                                 let name = stream.ssl().servername(NameType::HOST_NAME).map(str::to_owned);
                                 seen.lock().expect("no panic elsewhere").push(name);
-                                serve(stream, script, all).await;
+                                if stream.ssl().selected_alpn_protocol() == Some(b"h2") {
+                                    http2::serve(stream, script, all, trailers).await;
+                                } else {
+                                    serve(stream, script, all).await;
+                                }
                             }
                         }
                     }
@@ -227,5 +240,14 @@ fn tls_context(options: &TlsOptions) -> (SslContext, Vec<u8>) {
     context.set_cipher_list("ALL:@SECLEVEL=0").expect("ciphers");
     context.set_private_key(&key).expect("a key");
     context.set_certificate(&certificate).expect("a certificate");
+    let known: &'static [u8] = match (options.http2, options.only_http2) {
+        (_, true) => b"\x02h2",
+        (true, _) => b"\x02h2\x08http/1.1",
+        _ => b"\x08http/1.1",
+    };
+    let strict = options.only_http2;
+    context.set_alpn_select_callback(move |_, offered| {
+        select_next_proto(known, offered).ok_or(if strict { AlpnError::ALERT_FATAL } else { AlpnError::NOACK })
+    });
     (context.build(), certificate.to_der().expect("a certificate"))
 }

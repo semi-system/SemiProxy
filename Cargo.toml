@@ -15,8 +15,11 @@ semi-http = { path = "crates/semi-http" }
 semi-testserver = { path = "crates/semi-testserver" }
 base64 = "0.23"
 brotli = { version = "9", default-features = false, features = ["std"] }
+bytes = "1"
 cxx = "=1.0.206"
 flate2 = "1"
+h2 = "0.4"
+http = "1"
 openssl = { version = "0.10.83", features = ["vendored"] }
 regex = "1"
 rusqlite = { version = "0.44", features = ["bundled"] }

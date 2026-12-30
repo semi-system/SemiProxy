@@ -1,5 +1,6 @@
 //! Sends requests that were written by hand. They go out as they are, however wrong, and whatever comes back is shown.
 
+use std::sync::PoisonError;
 use std::time::{Duration, Instant};
 
 use semi_http::{BodyReader, Framing, message_parts, parse_head, remove_header, response_framing, set_header, update_length};
@@ -8,10 +9,10 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt, split};
 use tokio::time::timeout;
 
 use crate::proxy::Connection;
-use crate::proxy::connect::{Place, Server, connect_as};
+use crate::proxy::connect::{Place, Server, connect};
 use crate::scope::Scope;
 use crate::store::DEFAULT_BODY_LIMIT;
-use crate::tls::TlsInfo;
+use crate::tls::{Offer, TlsInfo};
 
 const MAX_REDIRECTS: u32 = 10;
 const NOT_HTTP: &str = "The answer is not HTTP/1.1";
@@ -109,10 +110,16 @@ pub(crate) fn prepare(raw: &[u8], options: &SendOptions) -> Vec<u8> {
     if options.close_connection { set_header(&raw, "Connection", b"close") } else { raw }
 }
 
+/// What is written in the first line decides.
+pub(crate) fn offer(request: &[u8]) -> Offer {
+    let line = request.split(|&byte| byte == b'\n').next().unwrap_or_default().trim_ascii_end();
+    if line.ends_with(b" HTTP/2") { Offer::Http2 } else { Offer::Http1 }
+}
+
 async fn send_once(target: &Target, request: Vec<u8>, options: &SendOptions) -> Result<Sent, String> {
     let begun = Instant::now();
     let place = Place { host: target.host.clone(), port: target.port, tls: target.tls };
-    let Server { mut connection, ip, tls, .. } = connect_as(&place, target.sni.as_deref()).await?;
+    let Server { mut connection, ip, tls, .. } = connect(&place, target.sni.as_deref(), offer(&request)).await?;
     let answer = exchange(&mut connection, &request, options, begun).await?;
     Ok(Sent {
         request,
@@ -144,18 +151,34 @@ pub(crate) struct Answer {
 
 /// One request and its answer on a connection that is open.
 pub(crate) async fn exchange(connection: &mut Connection, request: &[u8], options: &SendOptions, begun: Instant) -> Result<Answer, String> {
-    let Connection { stream, buffer } = connection;
+    let http2 = connection.http2.clone();
+    let ready = if http2.is_some() {
+        let (head, body) = message_parts(request);
+        connection.message(head, body)
+    } else {
+        request.to_vec()
+    };
+    let Connection { stream, buffer, .. } = connection;
     let (mut read, mut write) = split(stream);
     let sending = async {
         // A server that has seen enough may close its side already and still have an answer.
-        if write.write_all(request).await.is_ok() {
+        if write.write_all(&ready).await.is_ok() {
             let _ = write.flush().await;
         }
         std::future::pending::<()>().await;
     };
-    let receiving = receive(&mut read, buffer, request, options, begun);
+    let receiving = receive(&mut read, buffer, request, options, begun, http2.is_some());
+    let trouble = || http2.as_ref().and_then(|trouble| trouble.lock().unwrap_or_else(PoisonError::into_inner).clone());
     tokio::select! {
-        answer = receiving => answer,
+        answer = receiving => match answer {
+            Ok(mut answer) => {
+                if answer.problem.is_some() && let Some(trouble) = trouble() {
+                    answer.problem = Some(trouble);
+                }
+                Ok(answer)
+            }
+            Err(error) => Err(trouble().unwrap_or(error)),
+        },
         () = sending => Err(String::new()), // It never ends.
     }
 }
@@ -166,6 +189,7 @@ async fn receive(
     request: &[u8],
     options: &SendOptions,
     begun: Instant,
+    http2: bool,
 ) -> Result<Answer, String> {
     let mut answer = Answer::default();
     let mut more = async |buffer: &mut Vec<u8>| -> Option<usize> {
@@ -214,7 +238,8 @@ async fn receive(
         return Ok(answer);
     }
     let method = request.split(|&byte| byte == b' ').next().unwrap_or_default();
-    let framing = response_framing(&head, method).unwrap_or_else(|_| {
+    let framing = if http2 { Ok(Framing::Chunked) } else { response_framing(&head, method) };
+    let framing = framing.unwrap_or_else(|_| {
         answer.problem = Some("The length of the answer makes no sense".into());
         Framing::UntilClose
     });
@@ -237,7 +262,7 @@ async fn receive(
         answer.body.extend_from_slice(&part[..part.len().min(room)]);
         if done {
             let close = head.headers("Connection").any(|value| value.to_ascii_lowercase().windows(5).any(|word| word == b"close"));
-            answer.keep = !close && answer.problem.is_none() && head.raw().starts_with(b"HTTP/1.1") && buffer.is_empty();
+            answer.keep = !close && answer.problem.is_none() && (http2 || head.raw().starts_with(b"HTTP/1.1")) && buffer.is_empty();
             return Ok(answer);
         }
         match more(buffer).await {
@@ -297,6 +322,8 @@ fn follow(sent: &Sent, redirects: Redirects, scope: &Scope) -> Option<(Target, V
         return None;
     }
     let plain = matches!(status, 301..=303) && method != b"GET" && method != b"HEAD";
+    // Nobody knows whether another server speaks it.
+    let version = if version == b"HTTP/2" && !same { b"HTTP/1.1" } else { version };
     let line = [if plain { b"GET" } else { method }, b" ", path.as_bytes(), b" ", version].concat();
     let rest =
         sent.request.iter().position(|&byte| byte == b'\n').map(|end| end - usize::from(end > 0 && sent.request[end - 1] == b'\r'))?;

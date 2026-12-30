@@ -2,6 +2,7 @@
 
 use std::io;
 use std::pin::Pin;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, PoisonError};
 use std::task::{Context as Task, Poll};
 use std::time::Duration;
@@ -12,11 +13,13 @@ use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::time::timeout;
 use tokio_openssl::SslStream;
 
-use super::connect::{Place, connect_tcp};
+use super::client_hello::{self, Hello};
+use super::connect::{Place, Shared, connect, connect_tcp};
 use super::http::{Record, Via, copy_both, parse_authority, read_more, refuse, serve};
 use super::{Connection, Context, Stream};
+use crate::http2;
 use crate::store::State;
-use crate::tls::{CONNECT_TIMEOUT, reason};
+use crate::tls::{CONNECT_TIMEOUT, Offer, reason};
 
 /// How long only the client is listened to. In some protocols the server is the first to speak, but nearly never.
 const PATIENCE: Duration = Duration::from_millis(500);
@@ -71,12 +74,22 @@ async fn run(context: Arc<Context>, mut client: Connection, head: Head) {
     match client.buffer.first() {
         Some(&HANDSHAKE) => {
             place.tls = true;
-            match accept(&context, client, &place.host).await {
-                Ok(client) => serve(context, client, Via::Tunnel(place)).await,
+            // The client gets what the server speaks, so that both sides always speak the same.
+            let http2 = context.http2.load(Ordering::Relaxed) && wants_http2(&mut client).await;
+            // If it cannot be reached, the client is told once it has asked for something.
+            let server = if http2 { connect(&place, None, Offer::Both).await.ok() } else { None };
+            let http2 = server.as_ref().is_some_and(|server| server.session.is_some());
+            match accept(&context, client, &place.host, http2).await {
+                Ok((client, true)) if let Some(server) = server => {
+                    let shared = Arc::new(Shared::new(server));
+                    let handle = |stream| serve(context.clone(), stream, Via::Stream(shared.clone(), place.clone()), None);
+                    http2::serve(client.stream, handle).await;
+                }
+                Ok((client, _)) => serve(context, client, Via::Tunnel(place), server.filter(|server| server.session.is_none())).await,
                 Err(why) => Record::begin(&context.store, &place, &head).await.end(State::Failed, Some(why)).await,
             }
         }
-        Some(b'A'..=b'Z') => serve(context, client, Via::Tunnel(place)).await,
+        Some(b'A'..=b'Z') => serve(context, client, Via::Tunnel(place), None).await,
         _ => {
             let record = Record::begin(&context.store, &place, &head).await;
             match connect_tcp(&place.host, place.port).await {
@@ -88,6 +101,21 @@ async fn run(context: Arc<Context>, mut client: Connection, head: Head) {
             }
         }
     }
+}
+
+/// Reads all of what the client says first, and leaves it in the buffer.
+async fn wants_http2(client: &mut Connection) -> bool {
+    let read = async {
+        loop {
+            match client_hello::read(&client.buffer) {
+                Hello::Known { http2 } => return http2,
+                Hello::Strange => return false,
+                Hello::Unfinished if read_more(&mut client.stream, &mut client.buffer).await == 0 => return false,
+                Hello::Unfinished => {}
+            }
+        }
+    };
+    timeout(CONNECT_TIMEOUT, read).await.unwrap_or(false)
 }
 
 enum Speaker {
@@ -136,14 +164,17 @@ async fn confirm(client: &mut Connection) -> bool {
     client.stream.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n").await.is_ok() && client.stream.flush().await.is_ok()
 }
 
-/// Speaks TLS with the client in place of the host.
-async fn accept(context: &Context, client: Connection, host: &str) -> Result<Connection, String> {
+/// Speaks TLS with the client in place of the host. Tells whether they have agreed on HTTP/2.
+async fn accept(context: &Context, client: Connection, host: &str, http2: bool) -> Result<(Connection, bool), String> {
     let failed = |error: openssl::error::ErrorStack| format!("No certificate could be made for {host}: {error}");
-    let acceptor = context.ca.acceptor(host).map_err(failed)?;
+    let acceptor = context.ca.acceptor(host, http2).map_err(failed)?;
     let ssl = Ssl::new(acceptor.context()).map_err(failed)?;
     let mut stream = SslStream::new(ssl, Rewound { before: client.buffer, stream: client.stream }).map_err(failed)?;
     match timeout(CONNECT_TIMEOUT, Pin::new(&mut stream).accept()).await {
-        Ok(Ok(())) => Ok(Connection::new(stream)),
+        Ok(Ok(())) => {
+            let agreed = stream.ssl().selected_alpn_protocol() == Some(b"h2");
+            Ok((Connection::new(stream), agreed))
+        }
         // Some say nothing, and sometimes what they say is lost with the connection.
         Ok(Err(error)) if error.ssl_error().is_none() || reason(&error).contains("unexpected eof") => {
             Err("The client closed the connection during the TLS handshake. Maybe it does not accept the certificate of SemiProxy".into())

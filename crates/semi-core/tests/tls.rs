@@ -13,7 +13,7 @@ use tokio_openssl::SslStream;
 /// Connects as a browser that trusts nobody but this authority.
 async fn visit(ca: &CertAuthority, host: &str) -> Result<SslStream<DuplexStream>, openssl::ssl::Error> {
     let (ours, theirs) = duplex(16 * 1024);
-    let acceptor = ca.acceptor(host).unwrap();
+    let acceptor = ca.acceptor(host, false).unwrap();
     tokio::spawn(async move {
         let ssl = openssl::ssl::Ssl::new(acceptor.context()).unwrap();
         let mut stream = SslStream::new(ssl, theirs).unwrap();

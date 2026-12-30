@@ -10,6 +10,9 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+bytes.workspace = true
+h2.workspace = true
+http.workspace = true
 semi-http.workspace = true
 openssl.workspace = true
 tokio.workspace = true
