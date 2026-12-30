@@ -1,6 +1,7 @@
 #pragma once
 
-#include <QByteArray>
+#include "Types.h"
+
 #include <QWidget>
 
 class HexView;
@@ -9,14 +10,6 @@ class QButtonGroup;
 class QLabel;
 class QLineEdit;
 class QStackedWidget;
-
-struct MessageView
-{
-    QByteArray head;
-    QByteArray body;   // as it was sent
-    QByteArray pretty; // the body as people like to read it
-    QString note;      // why something is missing, or empty
-};
 
 // A request or a response with its three views and a place to search.
 class MessagePane : public QWidget

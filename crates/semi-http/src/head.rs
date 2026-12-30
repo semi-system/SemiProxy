@@ -111,6 +111,11 @@ impl Head {
         self.fields.iter().filter(move |field| self.is(field, name)).map(|field| &self.raw[field.value.clone()])
     }
 
+    /// The names and values of all headers, in the order in which they were sent.
+    pub fn fields(&self) -> impl Iterator<Item = (&[u8], &[u8])> {
+        self.fields.iter().map(|field| (&self.raw[field.name.clone()], &self.raw[field.value.clone()]))
+    }
+
     /// The same head without the headers of that name. All other bytes stay as they are.
     pub fn without_header(&self, name: &str) -> Head {
         let mut raw = Vec::with_capacity(self.raw.len());

@@ -55,11 +55,19 @@ endif()
 add_compile_definitions(APP_VERSION="${PROJECT_VERSION}")
 
 corrosion_add_cxxbridge(semi_bridge_cxx CRATE semi_bridge FILES lib.rs)
-target_link_libraries(semi_bridge_cxx PUBLIC Qt6::Core)
+# What Rust calls. Apart from the rest, so that it is there for whoever links the bridge.
+qt_add_library(app_waker STATIC app/core/UiWaker.cpp app/core/UiWaker.h)
+target_include_directories(app_waker PUBLIC app/core)
+target_link_libraries(app_waker PUBLIC Qt6::Core)
+target_link_libraries(semi_bridge_cxx PUBLIC app_waker)
 if(WIN32)
   # OpenSSL, inside the Rust library, needs these but does not say so.
-  target_link_libraries(semi_bridge_cxx PUBLIC bcrypt crypt32 ws2_32)
+  target_link_libraries(semi_bridge_cxx PUBLIC bcrypt crypt32 ws2_32 userenv ntdll)
 endif()
+
+qt_add_library(app_core STATIC app/core/CoreClient.cpp app/core/CoreClient.h app/core/Types.h)
+target_include_directories(app_core PUBLIC app/core)
+target_link_libraries(app_core PUBLIC app_waker PRIVATE semi_bridge_cxx)
 
 qt_add_library(app_theme STATIC app/theme/Tokens.cpp app/theme/Tokens.h app/theme/SemiStyle.cpp app/theme/SemiStyle.h)
 target_include_directories(app_theme PUBLIC app/theme)
@@ -69,12 +77,12 @@ qt_add_resources(app_theme fonts PREFIX /fonts BASE app/fonts FILES
 
 qt_add_library(app_editor STATIC app/editor/MessageEditor.cpp app/editor/MessageEditor.h app/editor/HexView.cpp app/editor/HexView.h
   app/editor/MessagePane.cpp app/editor/MessagePane.h)
-target_include_directories(app_editor PUBLIC app/editor)
+target_include_directories(app_editor PUBLIC app/editor app/core)
 target_link_libraries(app_editor PUBLIC app_theme scintilla)
 
 qt_add_library(app_shell STATIC app/shell/MainWindow.cpp app/shell/MainWindow.h)
 target_include_directories(app_shell PUBLIC app/shell)
-target_link_libraries(app_shell PUBLIC app_theme semi_bridge_cxx)
+target_link_libraries(app_shell PUBLIC app_theme app_core)
 
 qt_add_executable(semiproxy WIN32 app/main.cpp)
 target_link_libraries(semiproxy PRIVATE app_shell)
@@ -90,6 +98,7 @@ function(app_test name)
 endfunction()
 
 app_test(tst_smoke semi_bridge_cxx)
+app_test(tst_core app_core Qt6::Network)
 app_test(tst_theme app_shell)
 app_test(tst_editor app_editor)
 # The application itself, from the command line to the first picture of its window.

@@ -14,6 +14,7 @@ use tokio::runtime::{Handle, Runtime};
 
 use crate::browser::{self, BrowserError};
 use crate::ca::CertAuthority;
+use crate::curl::to_curl;
 use crate::filter::{Cancel, Column, Filter, FilterError, Sort};
 use crate::proxy::{ListenResult, Proxy, ProxyConfig};
 use crate::store::{Change, DEFAULT_BODY_LIMIT, Row, Side, State, Store, StoreError};
@@ -238,6 +239,13 @@ impl Engine {
         std::fs::write(path, if pem { self.shared.ca.certificate_pem() } else { self.shared.ca.certificate_der() })
     }
 
+    /// A request as a command for the shell.
+    pub fn copy_as_curl(&self, id: u64) -> Result<String, StoreError> {
+        let store = self.store();
+        let url = store.rows(&[id])?.pop().map_or(String::new(), |row| row.url());
+        Ok(to_curl(&url, &store.message(id, Side::Request)?))
+    }
+
     /// By this a browser recognizes our authority.
     pub fn spki_hash(&self) -> String {
         self.shared.ca.spki_hash()
@@ -252,6 +260,11 @@ impl Engine {
         };
         let profile = self.shared.folder.join("browser");
         browser::start(&program, browser::arguments(proxy, &profile, &self.spki_hash()), &profile)
+    }
+
+    /// Waits for something, for tools and tests.
+    pub fn block_on<T>(&self, work: impl Future<Output = T>) -> T {
+        self.shared.handle.block_on(work)
     }
 
     /// Ends all connections and writes what is left.

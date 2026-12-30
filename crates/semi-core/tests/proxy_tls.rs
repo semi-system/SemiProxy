@@ -106,8 +106,17 @@ async fn a_client_that_refuses_the_certificate_is_a_row() {
     let own = X509::from_der(server.certificate()).unwrap().to_pem().unwrap();
     assert!(secure(client, "localhost", Some(&own)).await.is_err());
     let row = setup.row_when(1, State::Failed).await;
-    assert!(row.error.as_ref().unwrap().contains("did not accept the certificate"), "{row:?}");
+    assert!(row.error.as_ref().unwrap().contains("accept the certificate of SemiProxy"), "{row:?}");
     assert_eq!((row.method.as_str(), row.host.as_str(), row.tls), ("CONNECT", "localhost", true));
+}
+
+#[tokio::test]
+async fn a_client_that_leaves_during_the_handshake_is_a_row() {
+    let setup = Setup::new().await;
+    let mut client = connect(&setup, "localhost:1").await;
+    client.write_all(b"\x16\x03\x01\x02\x00\x01").await.unwrap();
+    drop(client);
+    assert!(setup.row_when(1, State::Failed).await.error.unwrap().contains("accept the certificate"));
 }
 
 #[tokio::test]

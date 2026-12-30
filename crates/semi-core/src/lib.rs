@@ -2,6 +2,7 @@
 
 pub mod browser;
 pub mod ca;
+pub mod curl;
 pub mod engine;
 pub mod filter;
 pub mod proxy;

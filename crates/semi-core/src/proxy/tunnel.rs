@@ -61,8 +61,7 @@ async fn run(context: Arc<Context>, mut client: Connection, head: Head) {
             place.tls = true;
             match accept(&context, client, &place.host).await {
                 Ok(client) => serve(context, client, Via::Tunnel(place)).await,
-                Err(Some(why)) => Record::begin(&context.store, &place, &head).await.end(State::Failed, Some(why)).await,
-                Err(None) => {}
+                Err(why) => Record::begin(&context.store, &place, &head).await.end(State::Failed, Some(why)).await,
             }
         }
         Some(b'A'..=b'Z') => serve(context, client, Via::Tunnel(place)).await,
@@ -94,25 +93,28 @@ async fn confirm(client: &mut Connection) -> bool {
     client.stream.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n").await.is_ok() && client.stream.flush().await.is_ok()
 }
 
-/// Speaks TLS with the client in place of the host. Fails with the reason, if there is one that people should know.
-async fn accept(context: &Context, client: Connection, host: &str) -> Result<Connection, Option<String>> {
-    let failed = |error: openssl::error::ErrorStack| Some(format!("No certificate could be made for {host}: {error}"));
+/// Speaks TLS with the client in place of the host.
+async fn accept(context: &Context, client: Connection, host: &str) -> Result<Connection, String> {
+    let failed = |error: openssl::error::ErrorStack| format!("No certificate could be made for {host}: {error}");
     let acceptor = context.ca.acceptor(host).map_err(failed)?;
     let ssl = Ssl::new(acceptor.context()).map_err(failed)?;
     let mut stream = SslStream::new(ssl, Rewound { before: client.buffer, stream: client.stream }).map_err(failed)?;
     match timeout(CONNECT_TIMEOUT, Pin::new(&mut stream).accept()).await {
         Ok(Ok(())) => Ok(Connection::new(stream)),
-        Ok(Err(error)) if error.ssl_error().is_none() => Err(None),
+        // Some say nothing, and sometimes what they say is lost with the connection.
+        Ok(Err(error)) if error.ssl_error().is_none() || reason(&error).contains("unexpected eof") => {
+            Err("The client closed the connection during the TLS handshake. Maybe it does not accept the certificate of SemiProxy".into())
+        }
         Ok(Err(error)) => {
             let why = reason(&error);
             let refused = why.contains("alert") && (why.contains("certificate") || why.contains("unknown ca"));
-            Err(Some(if refused {
+            Err(if refused {
                 format!("The client did not accept the certificate of SemiProxy ({why})")
             } else {
                 format!("The TLS handshake with the client failed: {why}")
-            }))
+            })
         }
-        Err(_) => Err(Some("The TLS handshake with the client took too long".into())),
+        Err(_) => Err("The TLS handshake with the client took too long".into()),
     }
 }
 
