@@ -205,8 +205,11 @@ jobs:
           Start-Process -Wait $setup -ArgumentList "/S"
           # Over itself, as an update does it.
           Start-Process -Wait $setup -ArgumentList "/S"
-          $program = Start-Process -PassThru "$folder\semiproxy.exe" -ArgumentList "--version"
-          if (-not $program.WaitForExit(60000)) { throw "it did not end" }
+          $env:QT_QPA_PLATFORM = "windows"
+          $picture = "$PWD\pictures\installed.png"
+          $program = Start-Process -PassThru "$folder\semiproxy.exe" -ArgumentList "--demo", "10", "--data", "$PWD\installed", "--screenshot", $picture
+          if (-not $program.WaitForExit(60000)) { $program.Kill(); throw "it did not end" }
+          if (-not (Test-Path $picture)) { throw "it did not start" }
           if ((Get-Item "$folder\semiproxy.exe").VersionInfo.ProductName -ne "SemiProxy") { throw "it has no version" }
           Copy-Item "$folder\uninstall.exe" "$env:TEMP\uninstall.exe"
           Start-Process -Wait "$env:TEMP\uninstall.exe" -ArgumentList "/S", "_?=$folder"
