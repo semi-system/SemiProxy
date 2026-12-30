@@ -13,3 +13,4 @@ fuzz/artifacts/
 fuzz/corpus/
 fuzz/target/
 !crates/semi-core/tests/data/*.semi
+__pycache__/
