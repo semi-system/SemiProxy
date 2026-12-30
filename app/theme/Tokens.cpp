@@ -58,7 +58,7 @@ static Tokens colorsOf(Theme theme)
 static void loadFonts()
 {
     static const bool once = [] {
-        for (const auto &name : {u"JetBrainsMono-Regular"_s, u"JetBrainsMono-Bold"_s, u"Inter-Regular"_s, u"Inter-SemiBold"_s})
+        for (const auto &name : {u"JetBrainsMonoNL-Regular"_s, u"JetBrainsMonoNL-Bold"_s, u"Inter-Regular"_s, u"Inter-SemiBold"_s})
             QFontDatabase::addApplicationFont(u":/fonts/"_s + name + u".ttf"_s);
         return true;
     }();
@@ -93,12 +93,10 @@ void applyTheme(QApplication &app, Theme theme)
 #endif
     // In pixels, as everything else here, so that text and boxes grow together.
     current.ui.setPixelSize(13);
-    current.mono = QFont(u"JetBrains Mono"_s);
+    // The variant without ligatures: characters that turn into one another would hide what was really sent.
+    current.mono = QFont(u"JetBrains Mono NL"_s);
     current.mono.setPixelSize(13);
     current.mono.setStyleHint(QFont::Monospace);
-    // Characters that turn into one another would hide what was really sent.
-    current.mono.setFeature("liga", 0);
-    current.mono.setFeature("calt", 0);
 
     const Tokens &t = current;
     QPalette palette;

@@ -69,7 +69,7 @@ private slots:
 
     void editorsUseTheFontWeBring()
     {
-        QCOMPARE(QFontInfo(tokens().mono).family(), u"JetBrains Mono"_s);
+        QCOMPARE(QFontInfo(tokens().mono).family(), u"JetBrains Mono NL"_s);
     }
 
     void tabsFollowBurpOrder()

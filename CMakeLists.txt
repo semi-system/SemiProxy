@@ -22,7 +22,25 @@ FetchContent_Declare(Corrosion
   GIT_REPOSITORY https://github.com/corrosion-rs/corrosion.git
   GIT_TAG v0.6.1
   GIT_SHALLOW TRUE)
-FetchContent_MakeAvailable(Corrosion)
+FetchContent_Declare(Scintilla
+  URL https://www.scintilla.org/scintilla570.tgz
+  URL_HASH SHA256=cc9a20bb7ce9fdd8f4ef32a7ba69fa252fcab47f80a149acaa4f5dd597ea1d01
+  # It has no CMakeLists.txt, so this only unpacks it.
+  SOURCE_SUBDIR none)
+FetchContent_MakeAvailable(Corrosion Scintilla)
+
+# The editor. Before our own warnings are turned on.
+file(GLOB scintilla_sources CONFIGURE_DEPENDS "${scintilla_SOURCE_DIR}/src/*.cxx" "${scintilla_SOURCE_DIR}/qt/ScintillaEditBase/*.cpp"
+  "${scintilla_SOURCE_DIR}/qt/ScintillaEditBase/*.h")
+qt_add_library(scintilla STATIC ${scintilla_sources})
+target_include_directories(scintilla SYSTEM PUBLIC "${scintilla_SOURCE_DIR}/include" "${scintilla_SOURCE_DIR}/src"
+  "${scintilla_SOURCE_DIR}/qt/ScintillaEditBase" third_party/scintilla-qt)
+target_compile_definitions(scintilla PUBLIC SCINTILLA_QT=1 EXPORT_IMPORT_API= PRIVATE $<$<CONFIG:Release>:NDEBUG=1>)
+target_link_libraries(scintilla PUBLIC Qt6::Widgets)
+if(NOT MSVC)
+  # Nobody looks for faults in there, and it is what makes large messages slow.
+  target_compile_options(scintilla PRIVATE $<$<CONFIG:Debug>:-O2>)
+endif()
 corrosion_import_crate(MANIFEST_PATH Cargo.toml CRATES semi-bridge LOCKED)
 
 if(MSVC)
@@ -47,7 +65,12 @@ qt_add_library(app_theme STATIC app/theme/Tokens.cpp app/theme/Tokens.h app/them
 target_include_directories(app_theme PUBLIC app/theme)
 target_link_libraries(app_theme PUBLIC Qt6::Widgets)
 qt_add_resources(app_theme fonts PREFIX /fonts BASE app/fonts FILES
-  app/fonts/JetBrainsMono-Regular.ttf app/fonts/JetBrainsMono-Bold.ttf app/fonts/Inter-Regular.ttf app/fonts/Inter-SemiBold.ttf)
+  app/fonts/JetBrainsMonoNL-Regular.ttf app/fonts/JetBrainsMonoNL-Bold.ttf app/fonts/Inter-Regular.ttf app/fonts/Inter-SemiBold.ttf)
+
+qt_add_library(app_editor STATIC app/editor/MessageEditor.cpp app/editor/MessageEditor.h app/editor/HexView.cpp app/editor/HexView.h
+  app/editor/MessagePane.cpp app/editor/MessagePane.h)
+target_include_directories(app_editor PUBLIC app/editor)
+target_link_libraries(app_editor PUBLIC app_theme scintilla)
 
 qt_add_library(app_shell STATIC app/shell/MainWindow.cpp app/shell/MainWindow.h)
 target_include_directories(app_shell PUBLIC app/shell)
@@ -68,6 +91,7 @@ endfunction()
 
 app_test(tst_smoke semi_bridge_cxx)
 app_test(tst_theme app_shell)
+app_test(tst_editor app_editor)
 # The application itself, from the command line to the first picture of its window.
 add_test(NAME starts COMMAND semiproxy --data "${CMAKE_BINARY_DIR}/started" --screenshot "${CMAKE_BINARY_DIR}/started.png")
 set_tests_properties(starts PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_FORCE_STDERR_LOGGING=1" TIMEOUT 30)

@@ -1,0 +1,34 @@
+#pragma once
+
+// Scintilla asks for QTextCodec, which Qt 6 only has in a module of its own. This is the little that it uses of it, so that the
+// module need not come along. Documents here are always UTF-8.
+
+#include <QStringConverter>
+#include <QStringDecoder>
+#include <QStringEncoder>
+
+class QTextCodec
+{
+public:
+    static QTextCodec *codecForName(const char *name)
+    {
+        static QTextCodec utf8(QStringConverter::Utf8), latin1(QStringConverter::Latin1);
+        return QStringConverter::encodingForName(name) == QStringConverter::Latin1 ? &latin1 : &utf8;
+    }
+
+    QString toUnicode(const char *text, int length) const { return QStringDecoder(m_encoding)(QByteArrayView(text, length)); }
+    QString toUnicode(const QByteArray &text) const { return toUnicode(text.constData(), int(text.size())); }
+    QByteArray fromUnicode(const QString &text) const { return QStringEncoder(m_encoding)(text); }
+
+    bool canEncode(const QString &text) const
+    {
+        QStringEncoder encoder(m_encoding);
+        const QByteArray encoded = encoder(text);
+        return !encoder.hasError();
+    }
+
+private:
+    explicit QTextCodec(QStringConverter::Encoding encoding) : m_encoding(encoding) {}
+
+    QStringConverter::Encoding m_encoding;
+};
