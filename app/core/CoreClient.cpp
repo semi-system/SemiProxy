@@ -173,6 +173,12 @@ void CoreClient::fetch()
         case semi::EventKind::MessageReady:
             emit messageReady(item.number, item.response, {bytes(item.head), bytes(item.body), bytes(item.pretty), text(item.text), item.versions});
             break;
+        case semi::EventKind::RepeaterTabAdded:
+            emit repeaterTabAdded(item.number);
+            break;
+        case semi::EventKind::AiCalled:
+            emit aiCalled(text(item.tool), text(item.detail), text(item.text));
+            break;
         case semi::EventKind::Compared: {
             QList<CompareSpan> spans;
             for (const semi::SpanItem &span : item.spans)
@@ -679,6 +685,24 @@ QString CoreClient::listen(const QStringList &addresses)
 void CoreClient::setServers(bool http2, const UpstreamProxy &upstream)
 {
     d->core->set_servers(http2, {text(upstream.host), upstream.port, upstream.socks, text(upstream.user), text(upstream.password), list(upstream.except)});
+}
+
+QString CoreClient::setAiAccess(const AiAccess &access)
+{
+    if (access.on)
+        return attempt([&] { d->core->ai_start(access.port, text(access.token), access.send, access.hideSecrets); });
+    d->core->ai_stop();
+    return {};
+}
+
+QString CoreClient::makeAiToken()
+{
+    return text(semi::ai_token());
+}
+
+int CoreClient::runAiBridge(const QString &folder)
+{
+    return attempt([&] { semi::ai_bridge(text(folder)); }).isEmpty() ? 0 : 1;
 }
 
 void CoreClient::setPassthrough(const QStringList &hosts)

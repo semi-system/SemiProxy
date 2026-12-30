@@ -305,6 +305,37 @@ pub(crate) fn rows(store: &Store, ids: &[u64]) -> Result<Vec<WsRow>, StoreError>
     })
 }
 
+/// The newest ones before `before` that the filter lets through, the newest first.
+pub(crate) fn search(store: &Store, filter: &WsFilter, exchange: Option<u64>, before: u64, count: usize) -> Result<Vec<u64>, StoreError> {
+    let words: Vec<_> = filter.text.split_whitespace().map(str::to_lowercase).collect();
+    let scope = filter.in_scope.then(|| store.scope());
+    store.read(|connection| {
+        let mut statement = connection.prepare(
+            "SELECT m.id, e.tls, e.host, e.port, e.target, m.data FROM ws_message m JOIN exchange e ON e.id = m.exchange
+             WHERE m.id < ?1 AND (?2 IS NULL OR m.exchange = ?2) ORDER BY m.id DESC",
+        )?;
+        let before = i64::try_from(before).unwrap_or(i64::MAX);
+        let mut rows = statement.query(params![before, exchange.map(u64::cast_signed)])?;
+        let mut found = Vec::new();
+        while let Some(row) = rows.next()? {
+            if found.len() == count {
+                break;
+            }
+            let text = |at: usize| -> rusqlite::Result<&str> { Ok(row.get_ref(at)?.as_str()?) };
+            let address = url(row.get(1)?, text(2)?, row.get(3)?, text(4)?);
+            if scope.as_ref().is_some_and(|scope| !scope.contains(&address)) {
+                continue;
+            }
+            let said = String::from_utf8_lossy(row.get_ref(5)?.as_bytes().map_err(rusqlite::Error::from)?).to_lowercase();
+            let address = address.to_lowercase();
+            if words.iter().all(|word| said.contains(word.as_str()) || address.contains(word.as_str())) {
+                found.push(row.get::<_, i64>(0)?.cast_unsigned());
+            }
+        }
+        Ok(found)
+    })
+}
+
 /// What was said, and whether it is all of it.
 pub(crate) fn content(store: &Store, id: u64) -> Result<Option<(Vec<u8>, bool)>, StoreError> {
     store.read(|connection| {

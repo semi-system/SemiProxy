@@ -2,8 +2,8 @@
 
 use std::net::SocketAddr;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::Path;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use cxx::UniquePtr;
 use semi_core::browser::find_browsers as all_browsers;
@@ -139,6 +139,8 @@ mod ffi {
         RepeaterDone,
         AttackChanged,
         MessageReady,
+        RepeaterTabAdded,
+        AiCalled,
         Compared,
         ProjectOpened,
         Failed,
@@ -164,6 +166,9 @@ mod ffi {
         pretty: Vec<u8>,
         listeners: Vec<ListenItem>,
         spans: Vec<SpanItem>,
+        /// What an AI has done.
+        tool: String,
+        detail: String,
     }
 
     enum DifferenceItem {
@@ -370,6 +375,12 @@ mod ffi {
         fn listen(self: &Core, addresses: Vec<String>) -> Result<()>;
         fn set_passthrough(self: &Core, hosts: Vec<String>);
         fn set_servers(self: &Core, http2: bool, upstream: UpstreamItem);
+        /// Lets an AI on this computer in, from now on with these rights.
+        fn ai_start(self: &Core, port: u16, token: &str, send: bool, hide: bool) -> Result<()>;
+        fn ai_stop(self: &Core);
+        fn ai_token() -> String;
+        /// Talks through the input and output of this program until its input ends. `folder` is the one with the data of SemiProxy.
+        fn ai_bridge(folder: &str) -> Result<()>;
         fn set_body_limit(self: &Core, bytes: u64);
         fn new_project(self: &Core) -> u64;
         fn open_project(self: &Core, path: &str) -> u64;
@@ -477,7 +488,15 @@ impl Waker {
     }
 }
 
-struct Core(Engine);
+/// The engine, and the server for an AI if it is on.
+struct Core(Arc<Engine>, Mutex<Option<semi_mcp::Server>>, PathBuf);
+
+impl Drop for Core {
+    fn drop(&mut self) {
+        // It uses the engine, which has to be the last to go.
+        drop(self.1.get_mut().unwrap_or_else(PoisonError::into_inner).take());
+    }
+}
 
 /// A panic must not run into C++, which would end the application.
 fn guard<T>(run: impl FnOnce() -> T) -> Result<T, String> {
@@ -499,7 +518,8 @@ fn find_browsers() -> Vec<BrowserItem> {
 
 fn open_core(waker: UniquePtr<ffi::UiWaker>, folder: &str) -> Result<Box<Core>, String> {
     let waker = Waker(waker);
-    guarded(|| Engine::start(Path::new(folder), Arc::new(move || waker.wake()))).map(|engine| Box::new(Core(engine)))
+    guarded(|| Engine::start(Path::new(folder), Arc::new(move || waker.wake())))
+        .map(|engine| Box::new(Core(Arc::new(engine), Mutex::default(), PathBuf::from(folder))))
 }
 
 impl Core {
@@ -584,6 +604,20 @@ impl Core {
             self.0.listen(addresses.iter().map(parse).collect::<Result<_, _>>()?);
             Ok::<_, String>(())
         })
+    }
+
+    fn ai_start(&self, port: u16, token: &str, send: bool, hide: bool) -> Result<(), String> {
+        guarded(|| {
+            let mut server = self.1.lock().unwrap_or_else(PoisonError::into_inner);
+            // It may be the one that has the port.
+            drop(server.take());
+            *server = Some(semi_mcp::Server::start(&self.0, &self.2, port, token, semi_mcp::Rights { send, hide })?);
+            Ok::<_, String>(())
+        })
+    }
+
+    fn ai_stop(&self) {
+        let _ = guard(|| drop(self.1.lock().unwrap_or_else(PoisonError::into_inner).take()));
     }
 
     fn set_servers(&self, http2: bool, upstream: UpstreamItem) {
@@ -966,6 +1000,14 @@ fn clear_marks(request: &[u8]) -> Vec<u8> {
     guard(|| template::clear_marks(request)).unwrap_or_else(|_| request.to_vec())
 }
 
+fn ai_token() -> String {
+    semi_mcp::new_token()
+}
+
+fn ai_bridge(folder: &str) -> Result<(), String> {
+    guarded(|| semi_mcp::bridge::run(Path::new(folder), std::io::stdin().lock(), std::io::stdout().lock()))
+}
+
 fn hash(name: &str, bytes: &[u8]) -> String {
     guard(|| semi_core::codec::hashes(name, bytes)).ok().flatten().unwrap_or_default()
 }
@@ -1065,6 +1107,8 @@ fn event_item(event: Event) -> EventItem {
         pretty: Vec::new(),
         listeners: Vec::new(),
         spans: Vec::new(),
+        tool: String::new(),
+        detail: String::new(),
     };
     match event {
         Event::ViewChanged { table, count } => {
@@ -1120,6 +1164,15 @@ fn event_item(event: Event) -> EventItem {
             item.number = request;
             item.response = side == Side::Response;
             (item.head, item.body, item.pretty, item.text) = (head, body, pretty, note);
+        }
+        Event::RepeaterTabAdded(tab) => {
+            item.kind = EventKind::RepeaterTabAdded;
+            item.number = tab;
+        }
+        Event::AiCalled { tool, detail, problem } => {
+            item.kind = EventKind::AiCalled;
+            (item.tool, item.detail) = (tool, detail);
+            item.text = problem.unwrap_or_default();
         }
         Event::Compared { request, spans } => {
             item.kind = EventKind::Compared;

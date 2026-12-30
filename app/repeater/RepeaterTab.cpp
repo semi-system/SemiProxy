@@ -163,8 +163,17 @@ void RepeaterTab::cancel()
 
 void RepeaterTab::done(quint64 entry)
 {
-    m_sending = false;
     m_entries << entry;
+    // An AI has sent it from here, and not the user, who may be writing something.
+    if (!std::exchange(m_sending, false)) {
+        if (m_at >= 0 && m_at == m_entries.size() - 2 && m_request->bytes() == m_shown)
+            go(m_at + 1);
+        else if (m_at < 0)
+            go(0);
+        else
+            showButtons();
+        return;
+    }
     m_at = int(m_entries.size()) - 1;
     m_shown = m_request->bytes();
     m_responseLoad = m_core->loadRepeaterEntry(entry, true);

@@ -108,6 +108,19 @@ struct UpstreamProxy
     bool operator==(const UpstreamProxy &) const = default;
 };
 
+// Whether an AI on this computer may use SemiProxy, and what it may do.
+struct AiAccess
+{
+    bool on = false;
+    quint16 port = 8765;
+    QString token; // without it nobody gets in
+    bool send = false; // requests to what is in scope, and not only read
+    bool hideSecrets = true;
+
+    QString url() const { return QStringLiteral("http://127.0.0.1:%1/mcp").arg(port); }
+    bool operator==(const AiAccess &) const = default;
+};
+
 // Where a request goes, whatever it says itself.
 struct Target
 {

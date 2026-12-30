@@ -19,6 +19,11 @@ AppSettings AppSettings::load()
     settings.upstream.user = store.value(u"upstream/user"_s).toString();
     settings.upstream.password = store.value(u"upstream/password"_s).toString();
     settings.upstream.except = store.value(u"upstream/except"_s).toStringList();
+    settings.ai.on = store.value(u"ai/on"_s).toBool();
+    settings.ai.port = quint16(store.value(u"ai/port"_s, settings.ai.port).toUInt());
+    settings.ai.token = store.value(u"ai/token"_s).toString();
+    settings.ai.send = store.value(u"ai/send"_s).toBool();
+    settings.ai.hideSecrets = store.value(u"ai/hideSecrets"_s, true).toBool();
     settings.bodyLimitMb = std::clamp(store.value(u"storage/bodyLimitMb"_s, settings.bodyLimitMb).toInt(), 1, 900);
     settings.browser = store.value(u"browser/path"_s).toString();
     settings.recentProjects = store.value(u"projects/recent"_s).toStringList();
@@ -37,6 +42,11 @@ void AppSettings::save() const
     store.setValue(u"upstream/user"_s, upstream.user);
     store.setValue(u"upstream/password"_s, upstream.password);
     store.setValue(u"upstream/except"_s, upstream.except);
+    store.setValue(u"ai/on"_s, ai.on);
+    store.setValue(u"ai/port"_s, ai.port);
+    store.setValue(u"ai/token"_s, ai.token);
+    store.setValue(u"ai/send"_s, ai.send);
+    store.setValue(u"ai/hideSecrets"_s, ai.hideSecrets);
     store.setValue(u"storage/bodyLimitMb"_s, bodyLimitMb);
     store.setValue(u"browser/path"_s, browser);
     store.setValue(u"projects/recent"_s, recentProjects);

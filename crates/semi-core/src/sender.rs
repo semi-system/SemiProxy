@@ -29,6 +29,14 @@ pub struct Target {
 }
 
 impl Target {
+    /// Where an address leads, and the path in it.
+    pub fn from_url(url: &str) -> Option<(Target, String)> {
+        let (place, path) = crate::proxy::http::parse_target(url.trim().as_bytes())?;
+        let path = String::from_utf8(path).ok()?;
+        let path = path.split('#').next().unwrap_or_default().to_owned();
+        Some((Target { host: place.host, port: place.port, tls: place.tls, sni: None }, path))
+    }
+
     pub fn url(&self, path: &str) -> String {
         crate::store::url(self.tls, &self.host, self.port, path)
     }

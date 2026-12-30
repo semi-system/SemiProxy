@@ -4,14 +4,22 @@
 #include "Tokens.h"
 
 #include <QCheckBox>
+#include <QClipboard>
 #include <QComboBox>
+#include <QCoreApplication>
 #include <QDialogButtonBox>
+#include <QDir>
 #include <QFileDialog>
 #include <QFormLayout>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QHostAddress>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMenu>
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
@@ -35,7 +43,9 @@ SettingsDialog::SettingsDialog(const CoreClient *core, const AppSettings &settin
       m_browser(new QComboBox), m_bodyLimit(new QSpinBox), m_http2(new QCheckBox(tr("Speak HTTP/2 with servers that can"))),
       m_upstreamKind(new QComboBox), m_upstreamHost(new QLineEdit), m_upstreamUser(new QLineEdit), m_upstreamPassword(new QLineEdit),
       m_upstreamExcept(new QLineEdit), m_upstreamPort(new QSpinBox),
-      m_buttons(new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel))
+      m_buttons(new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel)),
+      m_ai(new QCheckBox(tr("Let AI programs on this computer use SemiProxy"))), m_aiHide(new QCheckBox(tr("Hide cookies, tokens and passwords from them"))),
+      m_aiRights(new QComboBox), m_aiPort(new QSpinBox), m_aiToken(settings.ai.token.isEmpty() ? CoreClient::makeAiToken() : settings.ai.token)
 {
     setWindowTitle(tr("Settings"));
     resize(620, 660);
@@ -144,6 +154,10 @@ SettingsDialog::SettingsDialog(const CoreClient *core, const AppSettings &settin
     m_upstreamKind->setCurrentIndex(settings.upstream.host.isEmpty() ? 0 : settings.upstream.socks ? 2 : 1);
     check();
 
+    section(tr("AI access"), tr("Claude Code, Cursor, VS Code and others can read your history and work with it, through the Model Context Protocol. "
+                                "What they read goes to whoever runs the AI. Requests only go to addresses that a rule of the scope includes."));
+    makeAiSection(all);
+
     section(tr("Storage"), tr("Longer bodies are passed on completely, but only their start is kept in the project."));
     m_bodyLimit->setRange(1, 900);
     m_bodyLimit->setSuffix(tr(" MB for each body"));
@@ -194,6 +208,73 @@ void SettingsDialog::addListener(const QString &address, int port)
     m_listeners->addWidget(line);
 }
 
+void SettingsDialog::makeAiSection(QVBoxLayout *all)
+{
+    const AiAccess &ai = m_settings.ai;
+    m_ai->setObjectName(u"ai"_s);
+    m_ai->setChecked(ai.on);
+    m_aiRights->setObjectName(u"aiRights"_s);
+    m_aiRights->addItems({tr("Only read"), tr("Read, and send requests into the scope")});
+    m_aiRights->setCurrentIndex(ai.send ? 1 : 0);
+    m_aiHide->setChecked(ai.hideSecrets);
+    m_aiHide->setToolTip(tr("They see a mark in place of each, and can still use it for the same site. What is a secret is guessed from names, so some "
+                            "can get through."));
+    m_aiPort->setRange(1024, 65535);
+    m_aiPort->setValue(ai.port);
+    m_aiPort->setPrefix(tr("Port "));
+    m_aiPort->setGroupSeparatorShown(false);
+
+    auto *copy = new QPushButton(tr("Copy setup for"));
+    copy->setObjectName(u"aiCopy"_s);
+    auto *menu = new QMenu(copy);
+    const auto offer = [&](const QString &name, auto make) {
+        menu->addAction(name, this, [this, make] {
+            AiAccess access;
+            access.port = quint16(m_aiPort->value());
+            access.token = m_aiToken;
+            QGuiApplication::clipboard()->setText(make(access));
+        });
+    };
+    offer(tr("Claude Code"), [](const AiAccess &ai) {
+        return u"claude mcp add --transport http semiproxy %1 --header \"Authorization: Bearer %2\""_s.arg(ai.url(), ai.token);
+    });
+    const auto json = [](const QJsonObject &server) {
+        return QString::fromUtf8(QJsonDocument(QJsonObject{{u"mcpServers"_s, QJsonObject{{u"semiproxy"_s, server}}}}).toJson());
+    };
+    offer(tr("Programs that take an address"), [json](const AiAccess &ai) {
+        return json({{u"type"_s, u"http"_s}, {u"url"_s, ai.url()}, {u"headers"_s, QJsonObject{{u"Authorization"_s, u"Bearer "_s + ai.token}}}});
+    });
+    offer(tr("Programs that start a command"), [json](const AiAccess &) {
+        return json({{u"command"_s, QDir::toNativeSeparators(QCoreApplication::applicationFilePath())}, {u"args"_s, QJsonArray{u"--mcp"_s}}});
+    });
+    copy->setMenu(menu);
+    auto *fresh = new QPushButton(tr("New token"));
+    fresh->setObjectName(u"aiToken"_s);
+    fresh->setToolTip(tr("Everybody who has the old one is locked out after saving"));
+    connect(fresh, &QPushButton::clicked, this, [this, fresh] {
+        m_aiToken = CoreClient::makeAiToken();
+        fresh->setText(tr("New token made"));
+    });
+
+    auto *line = new QHBoxLayout;
+    line->addWidget(m_aiRights, 1);
+    line->addWidget(m_aiPort);
+    auto *buttons = new QHBoxLayout;
+    buttons->addWidget(copy);
+    buttons->addWidget(fresh);
+    buttons->addStretch();
+    all->addWidget(m_ai);
+    all->addLayout(line);
+    all->addWidget(m_aiHide);
+    all->addLayout(buttons);
+    const auto check = [this, copy, fresh] {
+        for (QWidget *widget : std::initializer_list<QWidget *>{m_aiRights, m_aiPort, m_aiHide, copy, fresh})
+            widget->setEnabled(m_ai->isChecked());
+    };
+    connect(m_ai, &QCheckBox::toggled, this, check);
+    check();
+}
+
 AppSettings SettingsDialog::settings() const
 {
     AppSettings settings = m_settings;
@@ -214,6 +295,8 @@ AppSettings SettingsDialog::settings() const
     }
     settings.http2 = m_http2->isChecked();
     settings.upstream = {};
+    settings.ai = {m_ai->isChecked(), quint16(m_aiPort->value()), m_ai->isChecked() ? m_aiToken : m_settings.ai.token, m_aiRights->currentIndex() == 1,
+                   m_aiHide->isChecked()};
     if (m_upstreamKind->currentIndex() > 0) {
         settings.upstream.socks = m_upstreamKind->currentIndex() == 2;
         settings.upstream.host = m_upstreamHost->text().trimmed();

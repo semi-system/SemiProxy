@@ -1,5 +1,7 @@
 //! Puts everything together for the interface. Nothing here makes the interface wait for the network, and results come as events.
 
+pub mod direct;
+
 use std::collections::{BTreeSet, HashMap};
 use std::net::SocketAddr;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -74,6 +76,14 @@ pub enum Event {
     RepeaterDone {
         tab: u64,
         entry: u64,
+    },
+    /// There is a new tab in the Repeater that the interface has not asked for.
+    RepeaterTabAdded(u64),
+    /// An AI has done something, which may have failed.
+    AiCalled {
+        tool: String,
+        detail: String,
+        problem: Option<String>,
     },
     /// An attack has new results, or has ended, or its results are in another order.
     AttackChanged(u64),

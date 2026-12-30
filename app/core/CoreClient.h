@@ -110,6 +110,10 @@ public:
     QList<Listener> listeners() const { return m_listeners; }
     void setPassthrough(const QStringList &hosts);
     void setServers(bool http2, const UpstreamProxy &upstream);
+    QString setAiAccess(const AiAccess &access); // what went wrong, or nothing
+    static QString makeAiToken();
+    // For an AI that starts this program. Returns when it has enough.
+    static int runAiBridge(const QString &folder);
     void setBodyLimit(quint64 bytes);
 
     quint64 newProject();
@@ -143,6 +147,7 @@ signals:
     void repeaterTabAdded(quint64 tab);
     void intruderTabAdded(quint64 tab);
     void attackChanged(quint64 id);
+    void aiCalled(const QString &tool, const QString &detail, const QString &problem);
     void repeaterDone(quint64 tab, quint64 entry);
     void compared(quint64 request, const QList<CompareSpan> &spans);
     void messageReady(quint64 request, bool isResponse, const MessageView &message);

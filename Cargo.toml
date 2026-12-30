@@ -12,6 +12,7 @@ license = "Apache-2.0"
 [workspace.dependencies]
 semi-core = { path = "crates/semi-core" }
 semi-http = { path = "crates/semi-http" }
+semi-mcp = { path = "crates/semi-mcp" }
 semi-testserver = { path = "crates/semi-testserver" }
 base64 = "0.23"
 brotli = { version = "9", default-features = false, features = ["std"] }

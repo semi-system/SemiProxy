@@ -11,6 +11,7 @@ struct AppSettings
     QStringList passthrough; // hosts whose TLS is not opened
     bool http2 = true;
     UpstreamProxy upstream;
+    AiAccess ai;
     int bodyLimitMb = 100;
     QString browser;         // the first that is found if empty
     QStringList recentProjects;

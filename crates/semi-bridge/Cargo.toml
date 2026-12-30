@@ -15,6 +15,7 @@ doctest = false
 [dependencies]
 cxx.workspace = true
 semi-core.workspace = true
+semi-mcp.workspace = true
 
 # Not the workspace lints: this is the one crate that needs `unsafe`.
 [lints.clippy]

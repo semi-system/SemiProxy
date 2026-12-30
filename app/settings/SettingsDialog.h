@@ -26,6 +26,7 @@ public:
 private:
     void addListener(const QString &address, int port);
     void exportCertificate();
+    void makeAiSection(QVBoxLayout *all);
 
     const CoreClient *m_core;
     AppSettings m_settings;
@@ -39,4 +40,8 @@ private:
     QLineEdit *m_upstreamHost, *m_upstreamUser, *m_upstreamPassword, *m_upstreamExcept;
     QSpinBox *m_upstreamPort;
     QDialogButtonBox *m_buttons;
+    QCheckBox *m_ai, *m_aiHide;
+    QComboBox *m_aiRights;
+    QSpinBox *m_aiPort;
+    QString m_aiToken;
 };

@@ -21,6 +21,10 @@
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QLineEdit>
+#include <QCheckBox>
+#include <QClipboard>
+#include <QMenu>
+#include <QTcpSocket>
 #include <QtTest>
 
 using namespace Qt::StringLiterals;
@@ -229,6 +233,7 @@ private slots:
         settings.http2 = false;
         settings.upstream = {true, u"proxy.test"_s, 1080, u"ada"_s, u"secret"_s, {u"localhost"_s, u"*.test"_s}};
         settings.browser = u"/usr/bin/chromium"_s;
+        settings.ai = {true, 9876, u"0123456789abcdef"_s, true, false};
         SettingsDialog dialog(m_core.get(), settings);
         QCOMPARE(dialog.settings(), settings);
         dialog.settings().save();
@@ -269,6 +274,41 @@ private slots:
             QVERIFY(content.startsWith(start) && !content.contains("PRIVATE"));
         }
         QVERIFY(!m_core->exportCertificate(m_folder->filePath(u"missing/ca.pem"_s)).isEmpty());
+    }
+
+    void anAiCanBeLetIn()
+    {
+        AppSettings settings = AppSettings::load();
+        QVERIFY(!settings.ai.on && settings.ai.token.isEmpty());
+        SettingsDialog dialog(m_core.get(), settings);
+        QVERIFY(!dialog.settings().ai.on && dialog.settings().ai.token.isEmpty());
+        dialog.findChild<QCheckBox *>(u"ai"_s)->setChecked(true);
+        dialog.findChild<QPushButton *>(u"aiCopy"_s)->menu()->actions().first()->trigger();
+        settings = dialog.settings();
+        QVERIFY(settings.ai.on && settings.ai.token.size() >= 32 && !settings.ai.send && settings.ai.hideSecrets);
+        QVERIFY(QApplication::clipboard()->text().contains(settings.ai.token));
+
+        QTcpServer other;
+        QVERIFY(other.listen(QHostAddress::LocalHost));
+        settings.ai.port = other.serverPort();
+        m_window->applySettings(settings);
+        QVERIFY(m_window->banners()->texts().join(u' ').contains(u"AI programs have no access"_s));
+        other.close();
+        m_window->applySettings(settings);
+        QVERIFY(m_window->banners()->texts().isEmpty());
+        auto *status = m_window->findChild<QLabel *>(u"aiStatus"_s);
+        QCOMPARE(status->text(), u"AI may read"_s);
+
+        QTcpSocket client;
+        client.connectToHost(QHostAddress(QHostAddress::LocalHost), settings.ai.port);
+        const QByteArray body = R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search_history","arguments":{"text":"<b>login"}}})";
+        client.write("POST /mcp HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer " + settings.ai.token.toLatin1() + "\r\nContent-Length: "
+                     + QByteArray::number(body.size()) + "\r\n\r\n" + body);
+        QTRY_COMPARE(status->text(), u"AI: search_history <b>login"_s);
+        QVERIFY(status->toolTip().contains(u"&lt;b&gt;login"_s));
+        settings.ai.on = false;
+        m_window->applySettings(settings);
+        QVERIFY(status->isHidden());
     }
 
     // For people to look at: PICTURES=<folder> tst_project pictures

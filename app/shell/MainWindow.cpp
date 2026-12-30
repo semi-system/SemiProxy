@@ -31,6 +31,7 @@
 #include <QStandardPaths>
 #include <QStatusBar>
 #include <QTabWidget>
+#include <QTime>
 #include <QVBoxLayout>
 
 #include <memory>
@@ -48,7 +49,7 @@ static QWidget *notYet()
 
 MainWindow::MainWindow(CoreClient *core, QWidget *parent)
     : QMainWindow(parent), m_core(core), m_settings(AppSettings::load()), m_tabs(new QTabWidget), m_proxyTabs(new QTabWidget),
-      m_banners(new BannerBar), m_listening(new QLabel), m_project(new QLabel)
+      m_banners(new BannerBar), m_listening(new QLabel), m_project(new QLabel), m_ai(new QLabel)
 {
     setWindowTitle(QApplication::applicationName());
     resize(1440, 860);
@@ -84,6 +85,11 @@ MainWindow::MainWindow(CoreClient *core, QWidget *parent)
     m_listening->setContentsMargins(10, 3, 10, 3);
     m_project->setContentsMargins(10, 3, 12, 3);
     statusBar()->addWidget(m_listening);
+    m_ai->setObjectName(u"aiStatus"_s);
+    m_ai->setTextFormat(Qt::PlainText);
+    m_ai->setContentsMargins(10, 3, 10, 3);
+    statusBar()->addWidget(m_ai);
+    m_ai->hide();
     statusBar()->addPermanentWidget(m_project);
 
     if (core)
@@ -148,6 +154,16 @@ void MainWindow::connectCore()
     target->addTab(m_siteMap, tr("Site map"));
     target->addTab(new ScopePage(m_core), tr("Scope"));
     setTabPage(Target, target);
+    // Whoever lets an AI in wants to know what it does.
+    connect(m_core, &CoreClient::aiCalled, this, [this](const QString &tool, const QString &detail, const QString &problem) {
+        QString line = u"%1  %2 %3"_s.arg(QTime::currentTime().toString(u"HH:mm:ss"_s), tool, detail.left(80));
+        m_ai->setText(tr("AI: %1").arg(tool + u' ' + detail.left(60)));
+        if (!problem.isEmpty())
+            line += u" – "_s + problem.left(120);
+        m_aiCalls.prepend(line.toHtmlEscaped());
+        m_aiCalls.resize(std::min<qsizetype>(m_aiCalls.size(), 30));
+        m_ai->setToolTip(u"<p style='white-space:pre'>"_s + m_aiCalls.join(u"<br>"_s) + u"</p>"_s);
+    });
     connect(m_core, &CoreClient::listening, this, &MainWindow::showListeners);
     connect(m_core, &CoreClient::storeProblem, this, [this](const QString &text) {
         m_banners->show(u"store"_s, tr("New requests are not being saved to the project: %1").arg(text), {}, false);
@@ -195,6 +211,12 @@ void MainWindow::applySettings(const AppSettings &settings)
     m_core->setBodyLimit(quint64(settings.bodyLimitMb) << 20);
     m_core->setPassthrough(settings.passthrough);
     m_core->setServers(settings.http2, settings.upstream);
+    m_banners->remove(u"ai"_s);
+    const QString problem = m_core->setAiAccess(settings.ai);
+    if (!problem.isEmpty())
+        m_banners->show(u"ai"_s, tr("AI programs have no access. %1").arg(problem), {{tr("Settings"), [this] { openSettings(); }}});
+    m_ai->setVisible(settings.ai.on && problem.isEmpty());
+    m_ai->setText(settings.ai.send ? tr("AI may read and send") : tr("AI may read"));
     m_banners->remove(u"listening"_s);
     if (const QString error = m_core->listen(settings.listeners); !error.isEmpty())
         m_banners->show(u"listening"_s, error, {{tr("Change port"), [this] { openSettings(); }}});

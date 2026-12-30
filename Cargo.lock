@@ -695,6 +695,7 @@ version = "0.1.0"
 dependencies = [
  "cxx",
  "semi-core",
+ "semi-mcp",
 ]
 
 [[package]]
@@ -729,6 +730,20 @@ dependencies = [
  "ruzstd",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "semi-mcp"
+version = "0.1.0"
+dependencies = [
+ "openssl",
+ "regex",
+ "semi-core",
+ "semi-http",
+ "semi-testserver",
+ "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]
