@@ -1,9 +1,16 @@
 #pragma once
 
+#include "AppSettings.h"
+
 #include <QMainWindow>
 
+#include <functional>
+
+class BannerBar;
 class CoreClient;
 class HistoryPage;
+class QLabel;
+class QMenu;
 class QTabWidget;
 
 class MainWindow : public QMainWindow
@@ -14,20 +21,53 @@ public:
     // Both in the order of Burp, which the hands of many people know.
     enum Tab { Target, Proxy, Intruder, Repeater, Decoder, Comparer };
     enum ProxyTab { Intercept, HttpHistory, WebSocketsHistory, MatchAndReplace };
+    // Asks for a file to save to, or else to open. Empty if there is none.
+    using FilePicker = std::function<QString(bool save)>;
 
     // Without a core there is only the frame.
     explicit MainWindow(CoreClient *core = nullptr, QWidget *parent = nullptr);
+
+    // Listens as the settings say, and offers what a crash has left.
+    void start();
+    void applySettings(const AppSettings &settings);
+    void openBrowser();
 
     void setProxyPage(ProxyTab tab, QWidget *page);
     void showTab(Tab tab);
     Tab currentTab() const;
     QStringList tabTexts() const;
+    BannerBar *banners() const { return m_banners; }
+    void setFilePicker(const FilePicker &picker) { m_pickFile = picker; }
+
+protected:
+    void closeEvent(QCloseEvent *event) override;
 
 private:
     void makeMenus();
+    void makeProjectMenu();
+    void connectCore();
+    void openSettings();
+    void showProject();
+    void showListeners();
+    void offerLeftovers();
+
+    void newProject();
+    void openProject();
+    void openPath(const QString &path);
+    void saveAs();
+    // Runs it at once, or after the user has decided what happens to a project that is not saved, or never.
+    void leaveProject(const std::function<void()> &then);
 
     CoreClient *m_core;
     HistoryPage *m_history = nullptr;
+    AppSettings m_settings;
+    FilePicker m_pickFile;
     QTabWidget *m_tabs;
     QTabWidget *m_proxyTabs;
+    BannerBar *m_banners;
+    QMenu *m_recent = nullptr;
+    QLabel *m_listening, *m_project;
+    std::function<void()> m_afterSaving; // what waits until the project is saved
+    quint64 m_saving = 0;
+    bool m_leaving = false; // everything that had to be asked has been asked
 };

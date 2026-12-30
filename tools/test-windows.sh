@@ -13,6 +13,8 @@ if [[ ! -f $QT_WINDOWS/bin/Qt6Widgets.dll ]]; then
   "$tools/venv/bin/aqt" install-qt windows desktop "$version" win64_mingw -O "$tools/qt-windows" --archives qtbase MinGW
 fi
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/build/semiproxy/cargo}" CARGO_INCREMENTAL=0
+# For trying, not for giving away.
+export CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
 
 rust() {
   # Windows itself runs what comes out.

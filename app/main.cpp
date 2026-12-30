@@ -61,6 +61,7 @@ int main(int argc, char *argv[])
     }
 
     MainWindow window(core.get());
+    window.start();
     window.show();
     if (parser.isSet(u"demo"_s)) {
         core->addSamples(parser.value(u"demo"_s).toInt());

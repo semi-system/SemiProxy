@@ -1,15 +1,26 @@
 #include "MainWindow.h"
 
+#include "BannerBar.h"
 #include "CoreClient.h"
 #include "HistoryPage.h"
+#include "SettingsDialog.h"
 #include "Tokens.h"
 
 #include <QActionGroup>
 #include <QApplication>
+#include <QCloseEvent>
+#include <QFileDialog>
 #include <QLabel>
 #include <QMenuBar>
+#include <QMessageBox>
 #include <QPushButton>
+#include <QSettings>
+#include <QStandardPaths>
+#include <QStatusBar>
 #include <QTabWidget>
+#include <QVBoxLayout>
+
+#include <utility>
 
 using namespace Qt::StringLiterals;
 
@@ -22,10 +33,21 @@ static QWidget *notYet()
 }
 
 MainWindow::MainWindow(CoreClient *core, QWidget *parent)
-    : QMainWindow(parent), m_core(core), m_tabs(new QTabWidget), m_proxyTabs(new QTabWidget)
+    : QMainWindow(parent), m_core(core), m_settings(AppSettings::load()), m_tabs(new QTabWidget), m_proxyTabs(new QTabWidget),
+      m_banners(new BannerBar), m_listening(new QLabel), m_project(new QLabel)
 {
     setWindowTitle(QApplication::applicationName());
     resize(1440, 860);
+    m_pickFile = [this](bool save) {
+        const QString folder = m_settings.recentProjects.isEmpty() ? QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation)
+                                                                   : QFileInfo(m_settings.recentProjects.first()).path();
+        const QString kind = tr("SemiProxy project (*.semi)");
+        QString path = save ? QFileDialog::getSaveFileName(this, tr("Save project as"), folder + u"/project.semi"_s, kind)
+                            : QFileDialog::getOpenFileName(this, tr("Open project"), folder, kind);
+        if (save && !path.isEmpty() && QFileInfo(path).suffix().isEmpty())
+            path += u".semi"_s;
+        return path;
+    };
 
     m_proxyTabs->setDocumentMode(true);
     for (const QString &name : {tr("Intercept"), tr("HTTP history"), tr("WebSockets history"), tr("Match and replace")})
@@ -38,15 +60,203 @@ MainWindow::MainWindow(CoreClient *core, QWidget *parent)
     m_tabs->setCurrentIndex(Proxy);
     auto *settings = new QPushButton(tr("Settings"));
     settings->setProperty("flat", true);
-    settings->setEnabled(false);
+    settings->setEnabled(core);
+    connect(settings, &QPushButton::clicked, this, &MainWindow::openSettings);
     m_tabs->setCornerWidget(settings);
-    setCentralWidget(m_tabs);
 
-    if (core) {
-        m_history = new HistoryPage(core);
-        setProxyPage(HttpHistory, m_history);
-    }
+    auto *center = new QWidget;
+    auto *all = new QVBoxLayout(center);
+    all->setContentsMargins(0, 0, 0, 0);
+    all->setSpacing(0);
+    all->addWidget(m_banners);
+    all->addWidget(m_tabs, 1);
+    setCentralWidget(center);
+    statusBar()->setSizeGripEnabled(false);
+    m_listening->setContentsMargins(10, 3, 10, 3);
+    m_project->setContentsMargins(10, 3, 12, 3);
+    statusBar()->addWidget(m_listening);
+    statusBar()->addPermanentWidget(m_project);
+
+    if (core)
+        connectCore();
     makeMenus();
+    if (core)
+        showProject();
+}
+
+void MainWindow::connectCore()
+{
+    m_history = new HistoryPage(m_core);
+    setProxyPage(HttpHistory, m_history);
+    connect(m_history, &HistoryPage::browserWanted, this, &MainWindow::openBrowser);
+    connect(m_core, &CoreClient::listening, this, &MainWindow::showListeners);
+    connect(m_core, &CoreClient::storeProblem, this, [this](const QString &text) {
+        m_banners->show(u"store"_s, tr("New requests are not being saved to the project: %1").arg(text), {}, false);
+    });
+    connect(m_core, &CoreClient::projectOpened, this, [this](quint64 request, const QString &path, bool temporary) {
+        m_banners->remove(u"project"_s);
+        m_banners->remove(u"store"_s); // It was about the one before.
+        if (!temporary) {
+            m_settings.addRecent(path);
+            m_settings.save();
+        }
+        showProject();
+        if (request != m_saving)
+            return;
+        m_saving = 0;
+        if (QSettings settings; !settings.value(u"projects/reminded"_s).toBool()) {
+            settings.setValue(u"projects/reminded"_s, true);
+            m_banners->show(u"secrets"_s, tr("This file contains cookies and tokens from the sites you visited. Be careful whom you give it to."), {});
+        }
+        if (m_afterSaving)
+            std::exchange(m_afterSaving, nullptr)();
+    });
+    connect(m_core, &CoreClient::failed, this, [this](quint64 request, const QString &text) {
+        const bool saving = request == m_saving;
+        if (saving) {
+            m_saving = 0;
+            m_afterSaving = nullptr;
+        }
+        m_banners->show(u"project"_s, saving ? tr("The project was not saved. %1").arg(text) : text, {});
+    });
+}
+
+void MainWindow::start()
+{
+    applySettings(m_settings);
+    offerLeftovers();
+}
+
+void MainWindow::applySettings(const AppSettings &settings)
+{
+    m_settings = settings;
+    m_core->setBodyLimit(quint64(settings.bodyLimitMb) << 20);
+    m_core->setPassthrough(settings.passthrough);
+    m_banners->remove(u"listening"_s);
+    if (const QString error = m_core->listen(settings.listeners); !error.isEmpty())
+        m_banners->show(u"listening"_s, error, {{tr("Change port"), [this] { openSettings(); }}});
+}
+
+void MainWindow::openSettings()
+{
+    SettingsDialog dialog(m_core, m_settings, this);
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+    const AppSettings settings = dialog.settings();
+    settings.save();
+    applySettings(settings);
+}
+
+void MainWindow::openBrowser()
+{
+    m_banners->remove(u"browser"_s);
+    if (const QString error = m_core->openBrowser(m_settings.browser); !error.isEmpty())
+        m_banners->show(u"browser"_s, error, {{tr("Settings"), [this] { openSettings(); }}});
+}
+
+void MainWindow::showListeners()
+{
+    QStringList working, broken;
+    for (const Listener &listener : m_core->listeners()) {
+        const QString address = listener.address.contains(u':') ? u"[%1]"_s.arg(listener.address) : listener.address;
+        if (listener.error.isEmpty())
+            working << u"%1:%2"_s.arg(address).arg(listener.port);
+        else
+            broken << listener.error;
+    }
+    m_listening->setText(working.isEmpty() ? tr("Proxy is not listening") : tr("Proxy on %1").arg(working.join(u", "_s)));
+    if (broken.isEmpty())
+        m_banners->remove(u"listening"_s);
+    else
+        m_banners->show(u"listening"_s, broken.join(u". "_s) + u'.', {{tr("Change port"), [this] { openSettings(); }}});
+}
+
+void MainWindow::showProject()
+{
+    const bool temporary = m_core->isTemporary();
+    const QFileInfo file(m_core->projectPath());
+    const QString name = temporary ? tr("Temporary project") : file.completeBaseName();
+    setWindowTitle(u"%1 – %2"_s.arg(name, QApplication::applicationName()));
+    m_project->setText(name);
+    m_project->setToolTip(temporary ? tr("It is gone when SemiProxy is closed, unless you save it") : file.filePath());
+    m_recent->clear();
+    for (const QString &path : m_settings.recentProjects)
+        m_recent->addAction(QString(path).replace(u'&', u"&&"_s), this, [this, path] { openPath(path); });
+    m_recent->setEnabled(!m_recent->isEmpty());
+}
+
+void MainWindow::offerLeftovers()
+{
+    const QStringList left = m_core->leftovers();
+    if (left.isEmpty())
+        return;
+    const QString text = left.size() == 1 ? tr("SemiProxy ended unexpectedly, and its project was not saved.")
+                                          : tr("SemiProxy ended unexpectedly, and %1 projects were not saved. Recover opens the newest.").arg(left.size());
+    m_banners->show(u"leftovers"_s, text,
+                    {{tr("Recover"), [this, path = left.last()] { leaveProject([this, path] { m_core->recover(path); }); }},
+                     {tr("Delete"), [this] { m_core->discardLeftovers(); }}});
+}
+
+void MainWindow::leaveProject(const std::function<void()> &then)
+{
+    if (!m_core || !m_core->isTemporary() || m_core->total() == 0)
+        return then();
+    QMessageBox box(QMessageBox::Question, QApplication::applicationName(), tr("Save the project?"),
+                    QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel, this);
+    box.button(QMessageBox::Discard)->setText(tr("Discard"));
+    box.setInformativeText(tr("It is temporary. Without saving, its %n request(s) are lost.", nullptr, int(m_core->total())));
+    box.setDefaultButton(QMessageBox::Save);
+    switch (box.exec()) {
+    case QMessageBox::Save:
+        m_afterSaving = then;
+        saveAs();
+        break;
+    case QMessageBox::Discard:
+        then();
+        break;
+    default:
+        break;
+    }
+}
+
+void MainWindow::newProject()
+{
+    leaveProject([this] { m_core->newProject(); });
+}
+
+void MainWindow::openProject()
+{
+    if (const QString path = m_pickFile(false); !path.isEmpty())
+        openPath(path);
+}
+
+void MainWindow::openPath(const QString &path)
+{
+    leaveProject([this, path] { m_core->openProject(path); });
+}
+
+void MainWindow::saveAs()
+{
+    const QString path = m_pickFile(true);
+    if (path.isEmpty())
+        m_afterSaving = nullptr;
+    else
+        m_saving = m_core->saveAs(path);
+}
+
+void MainWindow::closeEvent(QCloseEvent *event)
+{
+    if (!m_leaving)
+        leaveProject([this] { m_leaving = true; });
+    if (m_leaving)
+        return event->accept();
+    event->ignore();
+    // After saving, which takes a moment.
+    if (m_afterSaving)
+        m_afterSaving = [this] {
+            m_leaving = true;
+            close();
+        };
 }
 
 void MainWindow::setProxyPage(ProxyTab tab, QWidget *page)
@@ -79,10 +289,23 @@ QStringList MainWindow::tabTexts() const
     return texts;
 }
 
-void MainWindow::makeMenus()
+void MainWindow::makeProjectMenu()
 {
     QMenu *project = menuBar()->addMenu(tr("&Project"));
+    if (m_core) {
+        project->addAction(tr("&New project"), QKeySequence::New, this, &MainWindow::newProject);
+        project->addAction(tr("&Open project…"), QKeySequence::Open, this, &MainWindow::openProject);
+        m_recent = project->addMenu(tr("Open &recent"));
+        // Ctrl+S already looks for something in a message, as in Burp.
+        project->addAction(tr("&Save as…"), Qt::CTRL | Qt::SHIFT | Qt::Key_S, this, &MainWindow::saveAs);
+        project->addSeparator();
+    }
     project->addAction(tr("E&xit"), this, &QWidget::close);
+}
+
+void MainWindow::makeMenus()
+{
+    makeProjectMenu();
 
     // Filled by the tools themselves once they are there.
     menuBar()->addMenu(tr("&Intruder"))->addAction(tr("Not available yet"))->setEnabled(false);
@@ -99,6 +322,17 @@ void MainWindow::makeMenus()
         action->setCheckable(true);
         action->setChecked(theme == currentTheme());
         group->addAction(action);
+    }
+    if (m_history) {
+        QMenu *layouts = view->addMenu(tr("&Message layout"));
+        auto *choices = new QActionGroup(layouts);
+        for (const auto &[layout, name] : {std::pair(HistoryPage::SideBySide, tr("&Side by side")), std::pair(HistoryPage::Stacked, tr("&Top and bottom")),
+                                           std::pair(HistoryPage::Tabs, tr("T&abs"))}) {
+            QAction *action = layouts->addAction(name, this, [this, layout] { m_history->setMessageLayout(layout); });
+            action->setCheckable(true);
+            action->setChecked(layout == m_history->messageLayout());
+            choices->addAction(action);
+        }
     }
     view->addSeparator();
     for (const auto &[tab, key] : {std::pair(Target, Qt::Key_T), std::pair(Proxy, Qt::Key_P), std::pair(Intruder, Qt::Key_I), std::pair(Repeater, Qt::Key_R)})
