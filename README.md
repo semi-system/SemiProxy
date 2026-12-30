@@ -4,6 +4,8 @@ A native desktop tool to intercept, inspect and replay HTTP traffic when testing
 
 ![HTTP history](docs/pictures/history.png)
 
+![Intruder](docs/pictures/intruder.png)
+
 Only use it on systems that are yours or that you are allowed to test.
 
 ## What works
