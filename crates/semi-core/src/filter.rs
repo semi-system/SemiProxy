@@ -190,7 +190,7 @@ fn group(kind: &str) -> u8 {
 }
 
 /// The library draws a picture of some lines. This is the same in one line.
-fn explain(error: &regex::Error) -> String {
+pub(crate) fn explain(error: &regex::Error) -> String {
     let text = error.to_string();
     let what = text.lines().find_map(|line| line.strip_prefix("error: ")).unwrap_or("the expression is too large");
     let place = text.lines().find(|line| line.trim_start().starts_with('^')).and_then(|line| line.find('^'));

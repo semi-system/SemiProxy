@@ -2,10 +2,12 @@
 
 pub mod browser;
 pub mod ca;
+pub mod codec;
 pub mod curl;
 pub mod engine;
 pub mod filter;
 pub mod proxy;
 pub mod sample;
+pub mod scope;
 pub mod store;
 pub mod tls;

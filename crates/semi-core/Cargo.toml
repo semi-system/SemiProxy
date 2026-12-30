@@ -10,6 +10,10 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+base64.workspace = true
+flate2.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 semi-http.workspace = true
 openssl.workspace = true
 regex.workspace = true
@@ -20,6 +24,5 @@ tokio-openssl.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
-flate2.workspace = true
 semi-testserver.workspace = true
 tempfile.workspace = true
