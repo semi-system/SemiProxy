@@ -8,7 +8,7 @@ use tokio::task::JoinSet;
 use tokio::time::timeout;
 
 use super::Connection;
-use crate::tls::{CONNECT_TIMEOUT, TlsInfo, connect_tls};
+use crate::tls::{CONNECT_TIMEOUT, TlsInfo, connect_tls_as};
 
 /// How long an address may take before the next one is tried beside it.
 const HEAD_START: Duration = Duration::from_millis(250);
@@ -29,10 +29,15 @@ pub(crate) struct Server {
 }
 
 pub(crate) async fn connect(place: &Place) -> Result<Server, String> {
+    connect_as(place, None).await
+}
+
+/// `sni` is the name in the TLS handshake if it is not the host, or empty for none.
+pub(crate) async fn connect_as(place: &Place, sni: Option<&str>) -> Result<Server, String> {
     let stream = connect_tcp(&place.host, place.port).await?;
     let ip = stream.peer_addr().map_or(String::new(), |addr| addr.ip().to_canonical().to_string());
     let (connection, tls) = if place.tls {
-        let (stream, info) = connect_tls(stream, &place.host).await.map_err(|error| error.to_string())?;
+        let (stream, info) = connect_tls_as(stream, sni.unwrap_or(&place.host)).await.map_err(|error| error.to_string())?;
         (Connection::new(stream), Some(info))
     } else {
         (Connection::new(stream), None)

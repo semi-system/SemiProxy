@@ -1,7 +1,7 @@
 //! Listens for browsers and hands on what they ask for, byte by byte, while the store keeps a copy.
 
-mod connect;
-mod http;
+pub(crate) mod connect;
+pub(crate) mod http;
 mod tunnel;
 
 use std::io;
@@ -47,8 +47,8 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send> Stream for T {}
 
 /// One end of the way, with what has been read from it and not been used yet.
 pub(crate) struct Connection {
-    stream: Box<dyn Stream>,
-    buffer: Vec<u8>,
+    pub(crate) stream: Box<dyn Stream>,
+    pub(crate) buffer: Vec<u8>,
 }
 
 impl Connection {

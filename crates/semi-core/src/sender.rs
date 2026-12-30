@@ -1,0 +1,358 @@
+//! Sends requests that were written by hand. They go out as they are, however wrong, and whatever comes back is shown.
+
+use std::time::{Duration, Instant};
+
+use semi_http::{BodyReader, Framing, message_parts, parse_head, remove_header, response_framing, set_header, update_length};
+use tokio::io::{AsyncReadExt, AsyncWriteExt, split};
+use tokio::time::timeout;
+
+use crate::proxy::Connection;
+use crate::proxy::connect::{Place, Server, connect_as};
+use crate::scope::Scope;
+use crate::store::DEFAULT_BODY_LIMIT;
+use crate::tls::TlsInfo;
+
+const MAX_REDIRECTS: u32 = 10;
+const NOT_HTTP: &str = "The answer is not HTTP/1.1";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Target {
+    /// A name or an address without brackets.
+    pub host: String,
+    pub port: u16,
+    pub tls: bool,
+    /// The name in the TLS handshake, if it is not the host. Empty for none at all.
+    pub sni: Option<String>,
+}
+
+impl Target {
+    pub fn url(&self, path: &str) -> String {
+        crate::store::url(self.tls, &self.host, self.port, path)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Redirects {
+    Never,
+    SameHost,
+    InScope,
+    Always,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SendOptions {
+    /// Makes `Content-Length` fit the body.
+    pub update_length: bool,
+    /// Asks the server to close the connection afterwards.
+    pub close_connection: bool,
+    pub redirects: Redirects,
+    /// How long nothing may come.
+    pub timeout: Duration,
+    pub body_limit: u64,
+}
+
+impl Default for SendOptions {
+    fn default() -> SendOptions {
+        SendOptions {
+            update_length: true,
+            close_connection: false,
+            redirects: Redirects::Never,
+            timeout: Duration::from_secs(60),
+            body_limit: DEFAULT_BODY_LIMIT,
+        }
+    }
+}
+
+/// What went out in the end, after all redirects, and what came back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sent {
+    pub request: Vec<u8>,
+    pub target: Target,
+    /// Empty if the answer was not HTTP.
+    pub head: Vec<u8>,
+    /// Without the framing, but still compressed.
+    pub body: Vec<u8>,
+    /// Whether there was more than is kept.
+    pub cut: bool,
+    pub ip: String,
+    pub tls: Option<TlsInfo>,
+    pub first_byte: Option<Duration>,
+    pub total: Duration,
+    /// What was wrong with the answer, although there is one.
+    pub problem: Option<String>,
+    pub redirects: u32,
+}
+
+/// Sends it, and follows redirects if that is wanted. Fails with the reason if there is nothing to show at all.
+pub async fn send(target: &Target, raw: &[u8], options: &SendOptions, scope: &Scope) -> Result<Sent, String> {
+    let mut target = target.clone();
+    let mut request = prepare(raw, options);
+    let mut redirects = 0;
+    loop {
+        let mut sent = send_once(&target, request, options).await?;
+        sent.redirects = redirects;
+        let Some((next, raw)) = follow(&sent, options.redirects, scope) else { return Ok(sent) };
+        if redirects == MAX_REDIRECTS {
+            sent.problem = Some(format!("It goes on after {MAX_REDIRECTS} redirects"));
+            return Ok(sent);
+        }
+        redirects += 1;
+        target = next;
+        request = raw;
+    }
+}
+
+pub(crate) fn prepare(raw: &[u8], options: &SendOptions) -> Vec<u8> {
+    let raw = if options.update_length { update_length(raw) } else { raw.to_vec() };
+    if options.close_connection { set_header(&raw, "Connection", b"close") } else { raw }
+}
+
+async fn send_once(target: &Target, request: Vec<u8>, options: &SendOptions) -> Result<Sent, String> {
+    let begun = Instant::now();
+    let place = Place { host: target.host.clone(), port: target.port, tls: target.tls };
+    let Server { mut connection, ip, tls, .. } = connect_as(&place, target.sni.as_deref()).await?;
+    let answer = exchange(&mut connection, &request, options, begun).await?;
+    Ok(Sent {
+        request,
+        target: target.clone(),
+        head: answer.head,
+        body: answer.body,
+        cut: answer.cut,
+        ip,
+        tls,
+        first_byte: answer.first_byte,
+        total: begun.elapsed(),
+        problem: answer.problem,
+        redirects: 0,
+    })
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct Answer {
+    pub head: Vec<u8>,
+    pub body: Vec<u8>,
+    pub cut: bool,
+    /// All of the body, also what is not kept.
+    pub length: u64,
+    pub first_byte: Option<Duration>,
+    pub problem: Option<String>,
+    /// Whether the connection can take another request.
+    pub keep: bool,
+}
+
+/// One request and its answer on a connection that is open.
+pub(crate) async fn exchange(connection: &mut Connection, request: &[u8], options: &SendOptions, begun: Instant) -> Result<Answer, String> {
+    let Connection { stream, buffer } = connection;
+    let (mut read, mut write) = split(stream);
+    let sending = async {
+        // A server that has seen enough may close its side already and still have an answer.
+        if write.write_all(request).await.is_ok() {
+            let _ = write.flush().await;
+        }
+        std::future::pending::<()>().await;
+    };
+    let receiving = receive(&mut read, buffer, request, options, begun);
+    tokio::select! {
+        answer = receiving => answer,
+        () = sending => Err(String::new()), // It never ends.
+    }
+}
+
+async fn receive(
+    read: &mut (impl AsyncReadExt + Unpin),
+    buffer: &mut Vec<u8>,
+    request: &[u8],
+    options: &SendOptions,
+    begun: Instant,
+) -> Result<Answer, String> {
+    let mut answer = Answer::default();
+    let mut more = async |buffer: &mut Vec<u8>| -> Option<usize> {
+        buffer.reserve(64 * 1024);
+        timeout(options.timeout, read.read_buf(buffer)).await.ok().map(|size| size.unwrap_or(0))
+    };
+    let seconds = options.timeout.as_secs_f32();
+    let head = loop {
+        match parse_head(buffer) {
+            Ok(Some(head)) if head.status().is_some_and(|status| status < 200 && status != 101) => {
+                buffer.drain(..head.raw().len());
+                continue;
+            }
+            Ok(Some(head)) if head.status().is_some() => {
+                buffer.drain(..head.raw().len());
+                break head;
+            }
+            Ok(None) => {}
+            // Whatever it is, it is what came back.
+            _ => {
+                while (buffer.len() as u64) < options.body_limit && matches!(more(buffer).await, Some(1..)) {}
+                answer.length = buffer.len() as u64;
+                answer.body = std::mem::take(buffer);
+                answer.problem = Some(NOT_HTTP.into());
+                return Ok(answer);
+            }
+        }
+        match more(buffer).await {
+            Some(0) if buffer.is_empty() => return Err("The server closed the connection without an answer".into()),
+            Some(0) => {
+                answer.body = std::mem::take(buffer);
+                answer.length = answer.body.len() as u64;
+                let started = answer.body.starts_with(b"HTTP/");
+                let problem = if started { "The server closed the connection before the end of the headers" } else { NOT_HTTP };
+                answer.problem = Some(problem.into());
+                return Ok(answer);
+            }
+            Some(_) => {
+                answer.first_byte.get_or_insert_with(|| begun.elapsed());
+            }
+            None => return Err(explain_silence(request, seconds)),
+        }
+    };
+    answer.head = head.raw().to_vec();
+    if head.status() == Some(101) {
+        return Ok(answer);
+    }
+    let method = request.split(|&byte| byte == b' ').next().unwrap_or_default();
+    let framing = response_framing(&head, method).unwrap_or_else(|_| {
+        answer.problem = Some("The length of the answer makes no sense".into());
+        Framing::UntilClose
+    });
+    let mut reader = BodyReader::new(framing);
+    loop {
+        let mut part = Vec::new();
+        let (consumed, done) = match reader.feed(buffer, &mut part) {
+            Ok(progress) => (progress.consumed, progress.done),
+            Err(_) => {
+                answer.problem = Some("The answer has a chunk that is not valid".into());
+                reader = BodyReader::new(Framing::UntilClose);
+                part.clone_from(buffer);
+                (buffer.len(), false)
+            }
+        };
+        buffer.drain(..consumed);
+        answer.length += part.len() as u64;
+        let room = usize::try_from(options.body_limit).unwrap_or(usize::MAX).saturating_sub(answer.body.len());
+        answer.cut |= part.len() > room;
+        answer.body.extend_from_slice(&part[..part.len().min(room)]);
+        if done {
+            let close = head.headers("Connection").any(|value| value.to_ascii_lowercase().windows(5).any(|word| word == b"close"));
+            answer.keep = !close && answer.problem.is_none() && head.raw().starts_with(b"HTTP/1.1") && buffer.is_empty();
+            return Ok(answer);
+        }
+        match more(buffer).await {
+            Some(0) => {
+                if reader.end().is_err() {
+                    answer.problem = Some("The server closed the connection before the end".into());
+                }
+                return Ok(answer);
+            }
+            Some(_) => {}
+            None => {
+                answer.problem = Some(format!("There was nothing more for {seconds} seconds"));
+                return Ok(answer);
+            }
+        }
+    }
+}
+
+/// Mostly it is the request: the server still waits for the rest of it.
+fn explain_silence(request: &[u8], seconds: f32) -> String {
+    let (_, body) = message_parts(request);
+    let hint = match parse_head(request) {
+        Ok(None) => " The request has no empty line at the end of its headers, so the server may still be waiting for more.".to_owned(),
+        Ok(Some(head)) => match head.header("Content-Length").and_then(|value| str::from_utf8(value).ok()?.parse::<usize>().ok()) {
+            Some(length) if length > body.len() => {
+                format!(
+                    " The request says that its body has {length} bytes, but it has {}, so the server may still be waiting.",
+                    body.len()
+                )
+            }
+            _ => String::new(),
+        },
+        Err(_) => String::new(),
+    };
+    format!("No answer within {seconds} seconds.{hint}")
+}
+
+/// The next request, if this is a redirect that may be followed.
+fn follow(sent: &Sent, redirects: Redirects, scope: &Scope) -> Option<(Target, Vec<u8>)> {
+    if redirects == Redirects::Never {
+        return None;
+    }
+    let head = parse_head(&sent.head).ok()??;
+    let status = head.status().filter(|status| matches!(status, 301 | 302 | 303 | 307 | 308))?;
+    let location = str::from_utf8(head.header("Location")?).ok()?;
+    let old = parse_head(&sent.request).ok()??;
+    let (method, path, version) = old.request()?;
+    let (target, path) = resolve(&sent.target, str::from_utf8(path).ok()?, location)?;
+    let same = (target.host.eq_ignore_ascii_case(&sent.target.host), target.port, target.tls) == (true, sent.target.port, sent.target.tls);
+    let allowed = match redirects {
+        Redirects::Never => false,
+        Redirects::SameHost => target.host.eq_ignore_ascii_case(&sent.target.host),
+        Redirects::InScope => scope.contains(&target.url(&path)),
+        Redirects::Always => true,
+    };
+    if !allowed {
+        return None;
+    }
+    let plain = matches!(status, 301..=303) && method != b"GET" && method != b"HEAD";
+    let line = [if plain { b"GET" } else { method }, b" ", path.as_bytes(), b" ", version].concat();
+    let rest =
+        sent.request.iter().position(|&byte| byte == b'\n').map(|end| end - usize::from(end > 0 && sent.request[end - 1] == b'\r'))?;
+    let mut raw = [&line, &sent.request[rest..]].concat();
+    if plain {
+        let head = message_parts(&raw).0.len();
+        raw.truncate(head);
+        for name in ["Content-Length", "Content-Type", "Transfer-Encoding"] {
+            raw = remove_header(&raw, name);
+        }
+    }
+    if !same {
+        // They were meant for somebody else.
+        for name in ["Cookie", "Authorization"] {
+            raw = remove_header(&raw, name);
+        }
+    }
+    let address = target.url("/");
+    let host = address.split('/').nth(2).unwrap_or_default().to_owned();
+    Some((target, set_header(&raw, "Host", host.as_bytes())))
+}
+
+/// Where a `Location` leads from here.
+fn resolve(from: &Target, path: &str, location: &str) -> Option<(Target, String)> {
+    let location = location.split('#').next().unwrap_or_default();
+    let absolute = if location.starts_with("//") {
+        Some(format!("{}:{location}", if from.tls { "https" } else { "http" }))
+    } else {
+        location
+            .split_once("://")
+            .filter(|(scheme, _)| scheme.bytes().all(|byte| byte.is_ascii_alphanumeric()))
+            .map(|_| location.to_owned())
+    };
+    if let Some(address) = absolute {
+        let (place, path) = crate::proxy::http::parse_target(address.as_bytes())?;
+        let same = place.host.eq_ignore_ascii_case(&from.host);
+        let sni = if same { from.sni.clone() } else { None };
+        return Some((Target { host: place.host, port: place.port, tls: place.tls, sni }, String::from_utf8(path).ok()?));
+    }
+    let current = path.split('?').next().unwrap_or("/");
+    let joined = match location.as_bytes().first() {
+        None => path.to_owned(),
+        Some(b'/') => location.to_owned(),
+        Some(b'?') => format!("{current}{location}"),
+        Some(_) => format!("{}{location}", &current[..=current.rfind('/').unwrap_or(0).min(current.len().saturating_sub(1))]),
+    };
+    let (path, query) = joined.split_at(joined.find('?').unwrap_or(joined.len()));
+    let mut parts: Vec<&str> = Vec::new();
+    let last = path.rsplit('/').next().unwrap_or_default();
+    for part in path.split('/').skip(1) {
+        match part {
+            "." => {}
+            ".." => drop(parts.pop()),
+            _ => parts.push(part),
+        }
+    }
+    if matches!(last, "." | "..") {
+        parts.push("");
+    }
+    Some((from.clone(), format!("/{}{query}", parts.join("/"))))
+}

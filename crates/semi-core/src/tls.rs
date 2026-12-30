@@ -70,8 +70,14 @@ static CONNECTOR: LazyLock<Result<SslConnector, ErrorStack>> = LazyLock::new(|| 
 
 /// `host` is a name or an address without brackets.
 pub async fn connect_tls(stream: TcpStream, host: &str) -> Result<(SslStream<TcpStream>, TlsInfo), TlsError> {
+    connect_tls_as(stream, host).await
+}
+
+/// The same, but the name may be empty: then the server is told none.
+pub async fn connect_tls_as(stream: TcpStream, name: &str) -> Result<(SslStream<TcpStream>, TlsInfo), TlsError> {
     let connector = CONNECTOR.as_ref().map_err(|error| TlsError::Handshake(error.to_string()))?;
-    let ssl = connector.configure()?.into_ssl(host)?;
+    let named = !name.is_empty();
+    let ssl = connector.configure()?.use_server_name_indication(named).verify_hostname(named).into_ssl(name)?;
     let mut stream = SslStream::new(ssl, stream)?;
     match tokio::time::timeout(CONNECT_TIMEOUT, Pin::new(&mut stream).connect()).await {
         Err(_) => return Err(TlsError::Timeout),

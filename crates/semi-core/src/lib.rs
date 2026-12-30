@@ -9,5 +9,6 @@ pub mod filter;
 pub mod proxy;
 pub mod sample;
 pub mod scope;
+pub mod sender;
 pub mod store;
 pub mod tls;

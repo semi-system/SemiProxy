@@ -11,7 +11,7 @@ use openssl::ec::{EcGroup, EcKey};
 use openssl::hash::MessageDigest;
 use openssl::nid::Nid;
 use openssl::pkey::PKey;
-use openssl::ssl::{Ssl, SslContext, SslMethod, SslVersion};
+use openssl::ssl::{NameType, Ssl, SslContext, SslMethod, SslVersion};
 use openssl::x509::extension::SubjectAlternativeName;
 use openssl::x509::{X509Builder, X509NameBuilder};
 use semi_http::{BodyReader, parse_head, request_framing};
@@ -24,6 +24,8 @@ use tokio_openssl::SslStream;
 pub enum Script {
     /// The same answer to every request. The connection stays open.
     Reply(Vec<u8>),
+    /// The first answer whose path is the start of the target.
+    Routes(Vec<(&'static str, Vec<u8>)>),
     /// To every request these pieces, each after its delay. The connection stays open.
     Chunks(Vec<(Duration, Vec<u8>)>),
     /// One answer, and then the connection is closed.
@@ -44,6 +46,7 @@ pub struct TlsOptions {
 pub struct TestServer {
     addr: SocketAddr,
     received: Arc<Mutex<Vec<Vec<u8>>>>,
+    names: Arc<Mutex<Vec<Option<String>>>>,
     certificate: Vec<u8>,
     task: JoinHandle<()>,
 }
@@ -71,10 +74,11 @@ impl TestServer {
             Some((context, certificate)) => (Some(context), certificate),
             None => (None, Vec::new()),
         };
-        let all = received.clone();
+        let names = Arc::new(Mutex::new(Vec::new()));
+        let (all, seen) = (received.clone(), names.clone());
         let task = tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
-                let (script, context, all) = (script.clone(), context.clone(), all.clone());
+                let (script, context, all, seen) = (script.clone(), context.clone(), all.clone(), seen.clone());
                 tokio::spawn(async move {
                     let _ = stream.set_nodelay(true);
                     match context {
@@ -83,6 +87,8 @@ impl TestServer {
                             let ssl = Ssl::new(&context).expect("a session");
                             let mut stream = SslStream::new(ssl, stream).expect("a stream");
                             if Pin::new(&mut stream).accept().await.is_ok() {
+                                let name = stream.ssl().servername(NameType::HOST_NAME).map(str::to_owned);
+                                seen.lock().expect("no panic elsewhere").push(name);
                                 serve(stream, script, all).await;
                             }
                         }
@@ -90,7 +96,7 @@ impl TestServer {
                 });
             }
         });
-        TestServer { addr, received, certificate, task }
+        TestServer { addr, received, names, certificate, task }
     }
 
     pub fn addr(&self) -> SocketAddr {
@@ -104,6 +110,11 @@ impl TestServer {
     /// Exactly what has arrived, for every connection.
     pub fn received(&self) -> Vec<Vec<u8>> {
         self.received.lock().expect("no panic elsewhere").clone()
+    }
+
+    /// The name in the TLS handshake, for every connection.
+    pub fn names(&self) -> Vec<Option<String>> {
+        self.names.lock().expect("no panic elsewhere").clone()
     }
 
     /// The certificate it shows, as DER.
@@ -134,10 +145,17 @@ async fn serve(mut stream: impl AsyncRead + AsyncWrite + Unpin, script: Script, 
                 _ => return,
             }
         }
-        buffer.drain(..whole_request(&buffer).unwrap_or(0));
+        let request: Vec<u8> = buffer.drain(..whole_request(&buffer).unwrap_or(0)).collect();
+        let target = String::from_utf8_lossy(request.split(|&byte| byte == b' ').nth(1).unwrap_or_default()).into_owned();
         match &script {
             Script::Reply(answer) => {
                 if stream.write_all(answer).await.is_err() {
+                    return;
+                }
+            }
+            Script::Routes(routes) => {
+                let answer = routes.iter().find(|(path, _)| target.starts_with(path)).map_or(&b""[..], |(_, answer)| answer);
+                if answer.is_empty() || stream.write_all(answer).await.is_err() {
                     return;
                 }
             }

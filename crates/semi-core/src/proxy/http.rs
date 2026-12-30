@@ -225,7 +225,7 @@ async fn is_waiting(server: &mut Connection) -> bool {
 }
 
 /// The server and the path in the target of a request to a proxy.
-fn parse_target(target: &[u8]) -> Option<(Place, Vec<u8>)> {
+pub(crate) fn parse_target(target: &[u8]) -> Option<(Place, Vec<u8>)> {
     let strip =
         |scheme: &[u8]| target.get(..scheme.len()).filter(|start| start.eq_ignore_ascii_case(scheme)).map(|_| &target[scheme.len()..]);
     let (rest, tls) = strip(b"http://").map(|rest| (rest, false)).or_else(|| Some((strip(b"https://")?, true)))?;
