@@ -20,6 +20,7 @@ use super::{Connection, Context, tunnel};
 use crate::http2::{END, in_chunks};
 use crate::store::{Finish, Side, Start, State, Store, kind_of};
 use crate::tls::Offer;
+use crate::websocket::{self, Frames, Reader};
 
 /// How long a client may take to say what it wants.
 const HEAD_TIMEOUT: Duration = Duration::from_secs(60);
@@ -84,10 +85,15 @@ enum Body {
 struct Answer {
     /// Whether both sides are ready for another request.
     keep: bool,
-    /// Whether it is something else than HTTP from now on.
-    upgraded: bool,
+    /// If it is something else than HTTP from now on, how the server has said so.
+    upgraded: Option<Head>,
     /// What was wrong with it, although all of it was passed on.
     fault: Option<String>,
+}
+
+fn now_ms() -> i64 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    i64::try_from(now.as_millis()).unwrap_or(i64::MAX)
 }
 
 /// An exchange in the store. However it ends, the store gets to know.
@@ -102,7 +108,6 @@ pub(crate) struct Record {
 impl Record {
     pub(crate) async fn begin(store: &Arc<Store>, place: &Place, head: &Head) -> Record {
         let (method, target, _) = head.request().unwrap_or_default();
-        let started = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
         let start = Start {
             host: place.host.clone(),
             port: place.port,
@@ -110,7 +115,7 @@ impl Record {
             method: String::from_utf8_lossy(method).into_owned(),
             target: String::from_utf8_lossy(target).into_owned(),
             head: head.raw().to_vec(),
-            started_ms: i64::try_from(started.as_millis()).unwrap_or(i64::MAX),
+            started_ms: now_ms(),
         };
         let finish = Finish {
             state: State::Aborted,
@@ -136,6 +141,45 @@ impl Record {
         self.finish.error = error;
         let finish = self.finished();
         self.store.finish(self.id, finish).await;
+    }
+
+    /// Hands on everything in both directions, and keeps what is said on a WebSocket.
+    async fn listen(&self, head: &Head, client: &mut Connection, server: &mut Connection) {
+        let compressed = head.header("Sec-WebSocket-Extensions").and_then(websocket::compression);
+        let ahead = std::mem::take(&mut client.buffer);
+        let behind = std::mem::take(&mut server.buffer);
+        let (client_read, client_write) = split(&mut client.stream);
+        let (server_read, server_write) = split(&mut server.stream);
+        // When one side is lost there is nobody left to talk to, but one that has only finished may still listen.
+        let _ = tokio::try_join!(
+            self.one_way(client_read, server_write, ahead, Reader::new(compressed.map(|(client, _)| client)), true),
+            self.one_way(server_read, client_write, behind, Reader::new(compressed.map(|(_, server)| server)), false),
+        );
+    }
+
+    async fn one_way(
+        &self,
+        mut from: impl AsyncRead + Unpin,
+        mut to: impl AsyncWrite + Unpin,
+        mut buffer: Vec<u8>,
+        mut reader: Reader,
+        outgoing: bool,
+    ) -> std::io::Result<()> {
+        loop {
+            if !buffer.is_empty() {
+                to.write_all(&buffer).await?;
+                to.flush().await?;
+                let messages = reader.feed(&buffer);
+                if !messages.is_empty() {
+                    self.store.frames(Frames { exchange: self.id, outgoing, time_ms: now_ms(), messages }).await;
+                }
+                buffer.clear();
+            }
+            buffer.reserve(64 * 1024);
+            if from.read_buf(&mut buffer).await? == 0 {
+                return to.shutdown().await;
+            }
+        }
     }
 
     fn finished(&mut self) -> Finish {
@@ -280,8 +324,12 @@ pub(crate) async fn serve(context: Arc<Context>, mut client: Connection, via: Vi
                 record.end(state, Some(reason.clone())).await;
                 return refuse(client, "502 Bad Gateway", &format!("No answer from {}", place.host), &reason).await;
             }
-            Ok((answer, mut server)) if answer.upgraded => {
-                copy_both(&mut client, &mut server.connection).await;
+            Ok((Answer { upgraded: Some(head), .. }, mut server)) => {
+                if head.header("Upgrade").is_some_and(|name| name.eq_ignore_ascii_case(b"websocket")) {
+                    record.listen(&head, &mut client, &mut server.connection).await;
+                } else {
+                    copy_both(&mut client, &mut server.connection).await;
+                }
                 record.end(State::Done, None).await;
                 return;
             }
@@ -667,7 +715,7 @@ async fn relay(
                 let (head, body) = message_parts(&message);
                 let body = if to_client { in_chunks(body) } else { body.to_vec() };
                 pass_on(&mut client_write, &[head, &body].concat()).await?;
-                return Ok(Answer { keep: open && fault.is_none(), upgraded: false, fault });
+                return Ok(Answer { keep: open && fault.is_none(), upgraded: None, fault });
             }
             Changed::Head(head) => Some(head),
             Changed::Nothing => None,
@@ -678,7 +726,7 @@ async fn relay(
             record.store.edited(record.id, Side::Response, head, None).await;
         }
         if answer.status() == Some(101) {
-            return Ok(Answer { keep: false, upgraded: true, fault: None });
+            return Ok(Answer { keep: false, upgraded: Some(answer), fault: None });
         }
         let mut reader = BodyReader::new(framing);
         loop {
@@ -707,7 +755,7 @@ async fn relay(
                 break;
             }
         }
-        Ok(Answer { keep: open && fault.is_none(), upgraded: false, fault })
+        Ok(Answer { keep: open && fault.is_none(), upgraded: None, fault })
     };
 
     tokio::select! {

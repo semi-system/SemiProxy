@@ -33,6 +33,7 @@ use crate::scope::Scope;
 use crate::sender::{SendOptions, Target, send};
 use crate::site::{Keeper, Site, SiteItem, SiteWork};
 use crate::store::{Change, DEFAULT_BODY_LIMIT, Message, Row, Side, State, Store, StoreError, Version};
+use crate::websocket::{self, WsFilter, WsRow, WsWork};
 
 /// The interface is not woken more often than it can draw something new.
 const WAKE_EVERY: Duration = Duration::from_millis(33);
@@ -63,6 +64,10 @@ pub enum Event {
     /// It can again, but what was lost in between is lost.
     StoreSolved,
     FilterFailed(Table, String),
+    /// Messages of WebSockets were added to the table, or there are others in it.
+    FramesChanged {
+        count: u64,
+    },
     /// Other messages wait in Intercept than before.
     HeldChanged,
     /// Something was sent, and is now the last entry of its tab.
@@ -141,6 +146,10 @@ struct Shared {
     tables: [Shown; 2],
     site: Arc<Mutex<Site>>,
     site_work: mpsc::Sender<SiteWork>,
+    /// The messages of WebSockets that are shown.
+    frames: Arc<Mutex<Vec<u64>>>,
+    frames_work: mpsc::Sender<WsWork>,
+    frames_asked: Mutex<(WsFilter, Cancel)>,
     requests: AtomicU64,
     /// What the tabs of the repeater are waiting for.
     sending: Mutex<HashMap<u64, AbortHandle>>,
@@ -173,6 +182,7 @@ impl Engine {
         let store = Arc::new(Store::create_temp(&folder.join("temporary")).map_err(|error| error.to_string())?);
         let events = Arc::new(Events { wake, handle: runtime.handle().clone(), waiting: Mutex::default() });
         let (site_work, site_queue) = mpsc::channel();
+        let (frames_work, frames_queue) = mpsc::channel();
         let queues = TABLES.map(|_| mpsc::channel());
         let tables = [0, 1].map(|at: usize| Shown { view: Arc::default(), work: queues[at].0.clone(), asked: Mutex::default() });
         let shared = Arc::new(Shared {
@@ -190,6 +200,9 @@ impl Engine {
             tables,
             site: Arc::default(),
             site_work,
+            frames: Arc::default(),
+            frames_work,
+            frames_asked: Mutex::default(),
             requests: AtomicU64::new(1),
             sending: Mutex::default(),
             attacks: Mutex::default(),
@@ -212,6 +225,10 @@ impl Engine {
             };
             threads.push(std::thread::Builder::new().name("view".into()).spawn(move || viewer.run(&queue)));
         }
+        let told = shared.events.clone();
+        let changed = Box::new(move |count| told.push(Event::FramesChanged { count }));
+        let keeper = websocket::Keeper { shown: shared.frames.clone(), project: 0, store: store.clone(), changed };
+        threads.push(std::thread::Builder::new().name("websockets".into()).spawn(move || keeper.run(&frames_queue)));
         let changed = Box::new(move |remade| events.push(Event::SiteChanged { remade }));
         let keeper = Keeper { site: shared.site.clone(), project: 0, store, changed };
         threads.push(std::thread::Builder::new().name("site map".into()).spawn(move || keeper.run(&site_queue)));
@@ -273,6 +290,36 @@ impl Engine {
         let _ = shown.work.send(Work::View(filter, sort, cancel));
     }
 
+    /// Shows only these messages of WebSockets.
+    pub fn frames_filter(&self, filter: WsFilter) {
+        let cancel = Cancel::default();
+        let before = std::mem::replace(&mut *locked(&self.shared.frames_asked), (filter.clone(), cancel.clone()));
+        before.1.cancel();
+        let _ = self.shared.frames_work.send(WsWork::Filter(filter, cancel));
+    }
+
+    pub fn frames_page(&self, from: u64, count: u32) -> Vec<WsRow> {
+        let ids: Vec<_> = {
+            let shown = locked(&self.shared.frames);
+            shown.iter().skip(usize::try_from(from).unwrap_or(usize::MAX)).take(count as usize).copied().collect()
+        };
+        websocket::rows(&self.store(), &ids).unwrap_or_default()
+    }
+
+    /// Brings a message of a WebSocket with [`Event::MessageReady`].
+    pub fn load_frame(&self, id: u64) -> u64 {
+        let store = self.store();
+        self.in_background(move |shared, request| {
+            let found = websocket::content(&store, id).map_err(|error| error.to_string())?.ok_or("The message is gone")?;
+            let (body, whole) = found;
+            let pretty = pretty_body(&body);
+            let note = if whole { String::new() } else { "Only the start of it is kept".into() };
+            let view = MessageView { body, pretty, note, ..MessageView::default() };
+            shared.events.push(Event::MessageReady { request, side: Side::Response, view });
+            Ok(())
+        })
+    }
+
     /// What is below a place in the site map, to which these names lead.
     pub fn site_children(&self, names: &[String], in_scope_only: bool) -> Vec<SiteItem> {
         locked(&self.shared.site).children(names, in_scope_only)
@@ -302,6 +349,10 @@ impl Engine {
             }
         }
         let _ = self.shared.site_work.send(SiteWork::Scope);
+        let (filter, _) = locked(&self.shared.frames_asked).clone();
+        if filter.in_scope {
+            self.frames_filter(filter);
+        }
     }
 
     /// The rules of the project that change every message on its way.
@@ -734,6 +785,7 @@ impl Drop for Engine {
             let _ = shown.work.send(Work::Stop);
         }
         let _ = self.shared.site_work.send(SiteWork::Stop);
+        let _ = self.shared.frames_work.send(WsWork::Stop);
         for thread in self.threads.drain(..) {
             let _ = thread.join();
         }
@@ -758,6 +810,7 @@ impl Shared {
                 locked(&shown.view.ids).clear();
             }
             *locked(&self.site) = Site::default();
+            locked(&self.frames).clear();
             for (_, sending) in locked(&self.sending).drain() {
                 sending.abort();
             }
@@ -768,6 +821,7 @@ impl Shared {
                 let _ = shown.work.send(Work::Project(number, store.clone()));
             }
             let _ = self.site_work.send(SiteWork::Project(number, store.clone()));
+            let _ = self.frames_work.send(WsWork::Project(number, store.clone()));
             self.watch(&store, number);
             (old, attacks)
         };
@@ -812,7 +866,7 @@ impl Shared {
     }
 
     fn watch(&self, store: &Store, number: u64) {
-        let (events, site) = (self.events.clone(), self.site_work.clone());
+        let (events, site, frames) = (self.events.clone(), self.site_work.clone(), self.frames_work.clone());
         let tables = [0, 1].map(|at: usize| self.tables[at].work.clone());
         store.observe(move |change| match change {
             Change::Rows(ids) => {
@@ -821,6 +875,7 @@ impl Shared {
                 }
                 let _ = site.send(SiteWork::Rows(number, ids));
             }
+            Change::Frames => drop(frames.send(WsWork::More(number))),
             Change::Problem(text) => events.push(Event::StoreProblem(text)),
             Change::Solved => events.push(Event::StoreSolved),
         });

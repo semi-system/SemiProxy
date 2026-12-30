@@ -181,7 +181,7 @@ async fn a_disk_that_works_again_is_told() {
     store.observe(move |change| match change {
         Change::Problem(_) => list.lock().unwrap().push("problem"),
         Change::Solved => list.lock().unwrap().push("solved"),
-        Change::Rows(_) => {}
+        Change::Rows(_) | Change::Frames => {}
     });
     let other = rusqlite::Connection::open(&path).unwrap();
     other.execute_batch("ALTER TABLE exchange RENAME TO away").unwrap();

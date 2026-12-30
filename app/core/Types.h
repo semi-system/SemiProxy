@@ -210,6 +210,21 @@ struct SiteItem
     bool requested = false; // itself, and not only something below it
 };
 
+// A message of a WebSocket.
+struct WsRow
+{
+    // The same order as in the core.
+    enum Kind { Text, Binary, Close, Ping, Pong };
+
+    quint64 id = 0;
+    quint64 exchange = 0; // the row with which its connection began
+    QString url;
+    bool outgoing = false; // from the client to the server
+    Kind kind = Text;
+    quint64 length = 0;
+    qint64 timeMs = 0;
+};
+
 // The same place in two texts, which begins where the one before ends.
 struct CompareSpan
 {

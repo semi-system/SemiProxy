@@ -33,6 +33,11 @@ public:
     void annotate(quint64 id, const QString &notes, int color);
     QString copyAsCurl(quint64 id) const;
 
+    // Messages of WebSockets.
+    void filterFrames(const QString &text, bool inScope);
+    QList<WsRow> framePage(qint64 from, int count) const;
+    quint64 loadFrame(quint64 id);
+
     void setIntercept(const InterceptRules &rules);
     const InterceptRules &intercept() const { return m_intercept; }
     const QList<HeldMessage> &held() const { return m_held; } // the oldest first
@@ -125,6 +130,7 @@ public:
 
 signals:
     void viewChanged(qint64 count, RowTable table);
+    void framesChanged(qint64 count);
     void siteChanged(bool remade); // and not only larger
     void rowChanged(quint64 id);
     void listening(const QList<Listener> &listeners);

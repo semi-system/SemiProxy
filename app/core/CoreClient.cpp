@@ -134,6 +134,9 @@ void CoreClient::fetch()
             m_counts[size_t(item.table)] = qint64(item.number);
             emit viewChanged(qint64(item.number), RowTable(item.table));
             break;
+        case semi::EventKind::FramesChanged:
+            emit framesChanged(qint64(item.number));
+            break;
         case semi::EventKind::SiteChanged:
             emit siteChanged(item.remade);
             break;
@@ -183,6 +186,7 @@ void CoreClient::fetch()
                 emit viewChanged(0, RowTable::History);
                 emit viewChanged(0, RowTable::SiteMap);
                 emit projectChanged();
+                emit framesChanged(0);
                 emit scopeChanged();
             }
             emit projectOpened(item.number, text(item.text), item.temporary);
@@ -242,6 +246,24 @@ QString CoreClient::copyAsCurl(quint64 id) const
     QString command;
     attempt([&] { command = text(d->core->copy_as_curl(id)); });
     return command;
+}
+
+void CoreClient::filterFrames(const QString &filter, bool inScope)
+{
+    d->core->frames_filter(text(filter), inScope);
+}
+
+QList<WsRow> CoreClient::framePage(qint64 from, int count) const
+{
+    QList<WsRow> rows;
+    for (const semi::FrameItem &item : d->core->frames_page(quint64(std::max<qint64>(0, from)), quint32(std::max(0, count))))
+        rows.append({item.id, item.exchange, text(item.url), item.outgoing, WsRow::Kind(item.kind), item.length, item.time_ms});
+    return rows;
+}
+
+quint64 CoreClient::loadFrame(quint64 id)
+{
+    return d->core->load_frame(id);
 }
 
 void CoreClient::setIntercept(const InterceptRules &rules)

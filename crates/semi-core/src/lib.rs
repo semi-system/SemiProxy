@@ -18,3 +18,4 @@ pub mod sender;
 pub mod site;
 pub mod store;
 pub mod tls;
+pub mod websocket;

@@ -96,6 +96,7 @@ target_link_libraries(app_settings PUBLIC app_theme app_core Qt6::Network)
 qt_add_library(app_tools STATIC app/intercept/InterceptPage.cpp app/intercept/InterceptPage.h app/intercept/ReplacePage.cpp app/intercept/ReplacePage.h
   app/repeater/RepeaterPage.cpp app/repeater/RepeaterPage.h app/repeater/RepeaterTab.cpp app/repeater/RepeaterTab.h
   app/repeater/TargetDialog.cpp app/repeater/TargetDialog.h app/target/ScopePage.cpp app/target/ScopePage.h
+  app/websocket/FrameModel.cpp app/websocket/FrameModel.h app/websocket/WebSocketsPage.cpp app/websocket/WebSocketsPage.h
   app/target/SiteMapPage.cpp app/target/SiteMapPage.h app/target/SiteModel.cpp app/target/SiteModel.h
   app/decoder/DecoderPage.cpp app/decoder/DecoderPage.h app/comparer/ComparerPage.cpp app/comparer/ComparerPage.h
   app/comparer/CompareWindow.cpp app/comparer/CompareWindow.h
@@ -103,7 +104,7 @@ qt_add_library(app_tools STATIC app/intercept/InterceptPage.cpp app/intercept/In
   app/intruder/IntruderTab.cpp app/intruder/IntruderTab.h app/intruder/PayloadPanel.cpp app/intruder/PayloadPanel.h
   app/intruder/RuleDialog.cpp app/intruder/RuleDialog.h
   app/intruder/ResultModel.cpp app/intruder/ResultModel.h)
-target_include_directories(app_tools PUBLIC app/intercept app/repeater app/target app/intruder app/decoder app/comparer)
+target_include_directories(app_tools PUBLIC app/intercept app/repeater app/target app/intruder app/decoder app/comparer app/websocket)
 target_link_libraries(app_tools PUBLIC app_common app_editor app_core app_history)
 
 qt_add_library(app_shell STATIC app/shell/BannerBar.cpp app/shell/BannerBar.h app/shell/MainWindow.cpp app/shell/MainWindow.h)

@@ -171,6 +171,11 @@ QByteArray MessageEditor::bytes() const
     return view(0, send(SCI_GETLENGTH)).toByteArray();
 }
 
+void MessageEditor::setBodyOnly()
+{
+    m_bodyOnly = true;
+}
+
 void MessageEditor::setPlain()
 {
     m_plain = true;
@@ -301,6 +306,8 @@ MessageEditor::Part MessageEditor::partAt(qsizetype position) const
 
 qsizetype MessageEditor::bodyStart()
 {
+    if (m_bodyOnly)
+        return 0;
     if (m_bodyStart < 0) {
         const QByteArrayView head = view(0, std::min<qsizetype>(send(SCI_GETLENGTH), LONGEST_HEAD));
         m_bodyStart = head.size();

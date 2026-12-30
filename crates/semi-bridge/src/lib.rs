@@ -25,6 +25,7 @@ use semi_core::scope::{Scope, ScopeRule};
 use semi_core::sender::{Redirects, SendOptions, Target};
 use semi_core::site;
 use semi_core::store::{Row, Side, State, Version};
+use semi_core::websocket::{FrameKind, WsFilter, WsRow};
 
 #[cxx::bridge(namespace = "semi")]
 mod ffi {
@@ -99,6 +100,25 @@ mod ffi {
         SiteMap,
     }
 
+    enum FrameKindItem {
+        Text,
+        Binary,
+        Close,
+        Ping,
+        Pong,
+    }
+
+    /// A message of a WebSocket.
+    struct FrameItem {
+        id: u64,
+        exchange: u64,
+        url: String,
+        outgoing: bool,
+        kind: FrameKindItem,
+        length: u64,
+        time_ms: i64,
+    }
+
     struct SiteItem {
         name: String,
         url: String,
@@ -109,6 +129,7 @@ mod ffi {
     enum EventKind {
         ViewChanged,
         SiteChanged,
+        FramesChanged,
         RowChanged,
         Listening,
         StoreProblem,
@@ -334,6 +355,9 @@ mod ffi {
         fn poll(self: &Core) -> Vec<EventItem>;
         fn set_view(self: &Core, table: TableItem, filter: FilterItem);
         fn site_children(self: &Core, names: Vec<String>, in_scope_only: bool) -> Vec<SiteItem>;
+        fn frames_filter(self: &Core, text: &str, in_scope: bool);
+        fn frames_page(self: &Core, from: u64, count: u32) -> Vec<FrameItem>;
+        fn load_frame(self: &Core, id: u64) -> u64;
         fn page(self: &Core, table: TableItem, from: u64, count: u32) -> Vec<RowItem>;
         /// How many rows there are without a filter.
         fn total(self: &Core) -> u64;
@@ -433,9 +457,9 @@ mod ffi {
 }
 
 use ffi::{
-    AttackItem, BrowserItem, CodecItem, ColumnItem, DifferenceItem, EntryItem, EventItem, EventKind, FilterItem, HeldItem, InterceptItem,
-    IntruderItem, ListenItem, PhaseItem, RedirectItem, ResultColumnItem, ResultItem, RowItem, ScopeItem, SendItem, SiteItem, SpanItem,
-    StateItem, TabItem, TableItem, TargetItem, UpstreamItem,
+    AttackItem, BrowserItem, CodecItem, ColumnItem, DifferenceItem, EntryItem, EventItem, EventKind, FilterItem, FrameItem, FrameKindItem,
+    HeldItem, InterceptItem, IntruderItem, ListenItem, PhaseItem, RedirectItem, ResultColumnItem, ResultItem, RowItem, ScopeItem, SendItem,
+    SiteItem, SpanItem, StateItem, TabItem, TableItem, TargetItem, UpstreamItem,
 };
 
 struct Waker(UniquePtr<ffi::UiWaker>);
@@ -481,6 +505,18 @@ fn open_core(waker: UniquePtr<ffi::UiWaker>, folder: &str) -> Result<Box<Core>, 
 impl Core {
     fn poll(&self) -> Vec<EventItem> {
         guard(|| self.0.poll().into_iter().map(event_item).collect()).unwrap_or_default()
+    }
+
+    fn frames_filter(&self, text: &str, in_scope: bool) {
+        let _ = guard(|| self.0.frames_filter(WsFilter { text: text.to_owned(), in_scope }));
+    }
+
+    fn frames_page(&self, from: u64, count: u32) -> Vec<FrameItem> {
+        guard(|| self.0.frames_page(from, count).into_iter().map(frame_item).collect()).unwrap_or_default()
+    }
+
+    fn load_frame(&self, id: u64) -> u64 {
+        guard(|| self.0.load_frame(id)).unwrap_or(0)
     }
 
     fn site_children(&self, names: Vec<String>, in_scope_only: bool) -> Vec<SiteItem> {
@@ -992,6 +1028,17 @@ fn table_item(table: Table) -> TableItem {
     }
 }
 
+fn frame_item(row: WsRow) -> FrameItem {
+    let kind = match row.kind {
+        FrameKind::Text => FrameKindItem::Text,
+        FrameKind::Binary => FrameKindItem::Binary,
+        FrameKind::Close => FrameKindItem::Close,
+        FrameKind::Ping => FrameKindItem::Ping,
+        FrameKind::Pong => FrameKindItem::Pong,
+    };
+    FrameItem { id: row.id, exchange: row.exchange, url: row.url, outgoing: row.outgoing, kind, length: row.length, time_ms: row.time_ms }
+}
+
 fn span_item(span: Span) -> SpanItem {
     let difference = match span.difference {
         Difference::Same => DifferenceItem::Same,
@@ -1022,6 +1069,10 @@ fn event_item(event: Event) -> EventItem {
     match event {
         Event::ViewChanged { table, count } => {
             item.table = table_item(table);
+            item.number = count;
+        }
+        Event::FramesChanged { count } => {
+            item.kind = EventKind::FramesChanged;
             item.number = count;
         }
         Event::SiteChanged { remade } => {

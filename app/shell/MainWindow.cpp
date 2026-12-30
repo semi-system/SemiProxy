@@ -14,6 +14,7 @@
 #include "SettingsDialog.h"
 #include "SiteMapPage.h"
 #include "Tokens.h"
+#include "WebSocketsPage.h"
 
 #include <QActionGroup>
 #include <QApplication>
@@ -119,6 +120,7 @@ void MainWindow::connectCore()
         const qsizetype held = m_core->held().size();
         m_proxyTabs->setTabText(Intercept, held ? tr("Intercept (%1)").arg(held) : tr("Intercept"));
     });
+    setProxyPage(WebSocketsHistory, new WebSocketsPage(m_core));
     setProxyPage(MatchAndReplace, new ReplacePage(m_core));
     m_repeater = new RepeaterPage(m_core);
     setTabPage(Repeater, m_repeater);

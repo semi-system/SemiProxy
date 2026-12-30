@@ -22,6 +22,8 @@ public:
     QByteArray bytes() const;
     void setReadOnly(bool readOnly);
 
+    // A body without a head.
+    void setBodyOnly();
     // No message, only some text.
     void setPlain();
 
@@ -63,6 +65,7 @@ private:
     qsizetype m_bodyStart = -1; // unknown until somebody asks
     bool m_loading = false;
     bool m_plain = false;
+    bool m_bodyOnly = false;
     QByteArray m_sign;
     bool m_marking = false;
 };

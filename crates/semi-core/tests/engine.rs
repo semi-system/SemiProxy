@@ -16,6 +16,7 @@ use semi_core::sample;
 use semi_core::scope::{Scope, ScopeRule};
 use semi_core::sender::{Redirects, SendOptions, Target};
 use semi_core::store::{Finish, Side, Start, State, Store, Version};
+use semi_core::websocket::{FrameKind, WsFilter};
 use tokio::runtime::Runtime;
 
 struct Setup {
@@ -454,6 +455,40 @@ fn the_site_map_has_a_table_of_its_own() {
     opened(&setup, setup.engine.new_project()).unwrap();
     setup.wait(|event| matches!(event, Event::SiteChanged { remade: true }).then_some(()));
     assert!(hosts(false).is_empty());
+}
+
+#[test]
+fn messages_of_websockets_are_shown() {
+    let setup = setup();
+    let listener = TcpListener::bind(any()).unwrap();
+    let server = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let _ = stream.read(&mut [0; 4096]).unwrap();
+        stream.write_all(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\n\x81\x07{\"a\":1}\x82\x03one\x82\x03two").unwrap();
+        let _ = stream.read(&mut [0; 4096]);
+    });
+    let mut client = TcpStream::connect(setup.listen(&[any()])[0].clone().unwrap()).unwrap();
+    client.write_all(format!("GET http://{server}/chat HTTP/1.1\r\nUpgrade: websocket\r\n\r\n").as_bytes()).unwrap();
+    let wait = |wanted: u64| setup.wait(|event| matches!(event, Event::FramesChanged { count } if count == wanted).then_some(()));
+    wait(3);
+    let rows = setup.engine.frames_page(0, 10);
+    assert_eq!(
+        rows.iter().map(|row| (row.kind, row.outgoing, row.length)).collect::<Vec<_>>()[..2],
+        [(FrameKind::Text, false, 7), (FrameKind::Binary, false, 3)]
+    );
+    assert_eq!(rows[0].url, format!("http://{server}/chat"));
+    let wanted = setup.engine.load_frame(rows[0].id);
+    let view = setup.wait(|event| match event {
+        Event::MessageReady { request, view, .. } if request == wanted => Some(view),
+        _ => None,
+    });
+    assert_eq!((view.body.as_slice(), view.pretty.as_slice()), (&b"{\"a\":1}"[..], &b"{\n  \"a\": 1\n}"[..]));
+    setup.engine.frames_filter(WsFilter { text: "TWO chat".into(), in_scope: false });
+    wait(1);
+    assert_eq!(setup.engine.frames_page(0, 10)[0].id, rows[2].id);
+    opened(&setup, setup.engine.new_project()).unwrap();
+    assert!(setup.engine.frames_page(0, 10).is_empty());
 }
 
 #[test]

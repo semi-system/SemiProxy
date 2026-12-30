@@ -17,6 +17,7 @@
 #include "ScopePage.h"
 #include "TargetDialog.h"
 #include "Tokens.h"
+#include "WebSocketsPage.h"
 
 #include <QCheckBox>
 #include <QLabel>
@@ -334,6 +335,30 @@ private slots:
         QCOMPARE(m_core->scope(), QList<ScopeRule>({{true, true, u"*.example.test"_s, false}}));
     }
 
+    // WebSockets
+
+    void messagesOfWebSocketsAreShown()
+    {
+        m_window->showProxyTab(MainWindow::WebSocketsHistory);
+        auto *page = m_window->findChild<WebSocketsPage *>();
+        QCOMPARE(page->countText(), u"0"_s);
+        m_origin->answer = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\n\x81\x07{\"a\":1}\x82\x03one";
+        const auto client = visit("/chat");
+        QTRY_COMPARE(page->countText(), u"2"_s);
+        const QAbstractItemModel *model = page->findChild<QTableView *>()->model();
+        const auto cell = [&](int row, int column) { return model->index(row, column).data().toString(); };
+        QVERIFY(cell(0, 1).endsWith(u"/chat"_s));
+        QCOMPARE(cell(0, 2), u"← To client"_s);
+        QCOMPARE(cell(1, 3), u"Binary"_s);
+        page->findChild<QTableView *>()->selectRow(0);
+        QTRY_COMPARE(editor(page)->bytes(), "{\n  \"a\": 1\n}");
+        page->findChild<QLineEdit *>(u"filter"_s)->setText(u"ONE"_s);
+        QTRY_COMPARE(page->countText(), u"1"_s);
+        QCOMPARE(cell(0, 3), u"Binary"_s);
+        m_core->newProject();
+        QTRY_COMPARE(page->countText(), u"0"_s);
+    }
+
     // Site map
 
     void theSiteMapGrows()
@@ -576,6 +601,14 @@ private slots:
             replace()->add({true, false, ReplaceRule::Header, {}, u"X-Forwarded-For: 127.0.0.1"_s, false, {}});
             replace()->add({false, true, ReplaceRule::Header, u"^Content-Security-Policy:.*$"_s, {}, true, u"Allow scripts"_s});
             shoot(u"replace"_s);
+            m_window->showProxyTab(MainWindow::WebSocketsHistory);
+            const QByteArray before = std::exchange(m_origin->answer, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\n"
+                                                                      "\x81\x1b{\"type\":\"price\",\"value\":14}\x81\x05hello\x89\x02hi");
+            const auto chat = visit("/live/prices");
+            QTest::qWait(200);
+            m_window->findChild<WebSocketsPage *>()->findChild<QTableView *>()->selectRow(0);
+            shoot(u"websockets"_s);
+            m_origin->answer = before;
             m_window->showTab(MainWindow::Decoder);
             auto *decoder = m_window->findChild<DecoderPage *>();
             decoder->setInput("eyJ1c2VyIjoiYWRhIiwicm9sZSI6InVzZXIifQ%3D%3D");

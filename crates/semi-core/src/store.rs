@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::websocket::{self, Frames};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use semi_http::{Framing, decode_body, parse_head, request_framing};
 use serde::{Deserialize, Serialize};
@@ -30,7 +31,7 @@ const TITLE_WITHIN: usize = 64 * 1024;
 
 /// What every version of the file has added to the one before. A new file goes through all of them, so that there is only one way
 /// to a table. Never change one that people have used.
-const MIGRATIONS: [&str; 3] = [
+const MIGRATIONS: [&str; 4] = [
     "
     CREATE TABLE exchange(
         id INTEGER PRIMARY KEY, host TEXT NOT NULL, port INTEGER NOT NULL, tls INTEGER NOT NULL, method TEXT NOT NULL,
@@ -66,6 +67,11 @@ const MIGRATIONS: [&str; 3] = [
         length INTEGER NOT NULL, duration_ms INTEGER NOT NULL, first_byte_ms INTEGER, error TEXT, matches INTEGER NOT NULL,
         extracts TEXT NOT NULL, cut INTEGER NOT NULL, request BLOB NOT NULL, head BLOB NOT NULL, body BLOB NOT NULL);
     CREATE UNIQUE INDEX attack_results ON attack_result(attack, number);
+",
+    "
+    CREATE TABLE ws_message(
+        id INTEGER PRIMARY KEY, exchange INTEGER NOT NULL, outgoing INTEGER NOT NULL, kind INTEGER NOT NULL, time_ms INTEGER NOT NULL,
+        length INTEGER NOT NULL, data BLOB NOT NULL);
 ",
 ];
 
@@ -200,6 +206,8 @@ impl From<rusqlite::Error> for StoreError {
 pub enum Change {
     /// These rows are new or different, and can be read.
     Rows(Vec<u64>),
+    /// There are more messages of WebSockets.
+    Frames,
     /// Something could not be written. Told once.
     Problem(String),
     /// Everything is written again, but what was lost is lost.
@@ -245,6 +253,7 @@ enum Job {
     /// Something of another part. What it gives back is run once it is known whether all of it is in the file.
     Write(Box<dyn FnOnce(&Connection) -> AfterCommit + Send>),
     Annotate(u64, String, u8),
+    Frames(Frames),
     Setting(String, String),
     SaveAs(PathBuf, mpsc::Sender<Result<(), StoreError>>),
     Flush(oneshot::Sender<()>),
@@ -306,6 +315,7 @@ impl Store {
             connection,
             live: HashMap::new(),
             changed: BTreeSet::new(),
+            frames: false,
             failed: None,
             after_commit: Vec::new(),
         };
@@ -380,6 +390,12 @@ impl Store {
     /// What was passed on in place of the message that had come. Without a body it is still the same.
     pub async fn edited(&self, id: u64, side: Side, head: Vec<u8>, body: Option<Vec<u8>>) {
         self.queue(head.len() + body.as_ref().map_or(0, Vec::len), Job::Edited(id, side, head, body)).await;
+    }
+
+    /// What was said on a WebSocket.
+    pub(crate) async fn frames(&self, frames: Frames) {
+        let size = frames.messages.iter().map(|message| message.data.len()).sum();
+        self.queue(size, Job::Frames(frames)).await;
     }
 
     /// Writes something of another part of SemiProxy, and waits for it. If it fails, nothing of it is written.
@@ -713,6 +729,8 @@ struct Writer {
     connection: Connection,
     live: HashMap<u64, Live>,
     changed: BTreeSet<u64>,
+    /// Whether there were messages of WebSockets.
+    frames: bool,
     /// When something could not be written the last time.
     failed: Option<Instant>,
     after_commit: Vec<AfterCommit>,
@@ -753,6 +771,9 @@ impl Writer {
                     self.tell(Change::Solved);
                 }
                 Ok(()) => {}
+            }
+            if std::mem::take(&mut self.frames) {
+                self.tell(Change::Frames);
             }
             let changed = std::mem::take(&mut self.changed);
             if !changed.is_empty() {
@@ -851,6 +872,10 @@ impl Writer {
                     color
                 ])?;
                 self.changed.insert(id);
+            }
+            Job::Frames(frames) => {
+                websocket::write(&self.connection, frames)?;
+                self.frames = true;
             }
             Job::Setting(key, value) => {
                 self.connection
