@@ -299,6 +299,11 @@ impl Store {
         self.queue(0, Job::Finish(id, finish)).await;
     }
 
+    /// Without waiting, for where nothing can wait.
+    pub fn finish_now(&self, id: u64, finish: Finish) {
+        self.send(Job::Finish(id, finish), None);
+    }
+
     pub fn annotate(&self, id: u64, notes: &str, color: u8) {
         self.send(Job::Annotate(id, notes.to_owned(), color), None);
     }

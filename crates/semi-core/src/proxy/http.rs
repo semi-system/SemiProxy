@@ -1,0 +1,441 @@
+//! Requests and their responses, one after the other on the same connection.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use semi_http::{BodyError, BodyReader, Framing, Head, parse_head, request_framing, response_framing};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, copy_bidirectional, split};
+use tokio::time::timeout;
+
+use super::connect::{Place, Server, connect};
+use super::{Connection, Context};
+use crate::store::{Finish, Side, Start, State, Store};
+
+/// How long a client may take to say what it wants.
+const HEAD_TIMEOUT: Duration = Duration::from_secs(60);
+/// What a client may send ahead while its last request is still being answered.
+const MAX_AHEAD: usize = 64 * 1024;
+
+const CLIENT_LEFT: &str = "The client closed the connection before the end";
+const SERVER_LEFT: &str = "The server closed the connection before the end";
+const NOT_HTTP: &str = "The server did not answer with HTTP/1.1";
+
+/// How a client has come here.
+pub(crate) enum Via {
+    /// It knows that this is a proxy, and names the server in every request.
+    Proxy,
+    /// It believes to talk to this server.
+    Tunnel(Place),
+}
+
+/// Why an exchange did not come to its end.
+enum Trouble {
+    ClientLeft,
+    /// `silent` if it had not said anything.
+    ServerLeft {
+        silent: bool,
+    },
+    NotHttp,
+}
+
+struct Answer {
+    /// Whether both sides are ready for another request.
+    keep: bool,
+    /// Whether it is something else than HTTP from now on.
+    upgraded: bool,
+    /// What was wrong with it, although all of it was passed on.
+    fault: Option<String>,
+}
+
+/// An exchange in the store. However it ends, the store gets to know.
+struct Record {
+    store: Arc<Store>,
+    id: u64,
+    begun: Instant,
+    finish: Finish,
+    ended: bool,
+}
+
+impl Record {
+    async fn begin(store: &Arc<Store>, place: &Place, head: &Head) -> Record {
+        let (method, target, _) = head.request().unwrap_or_default();
+        let started = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+        let start = Start {
+            host: place.host.clone(),
+            port: place.port,
+            tls: place.tls,
+            method: String::from_utf8_lossy(method).into_owned(),
+            target: String::from_utf8_lossy(target).into_owned(),
+            head: head.raw().to_vec(),
+            started_ms: i64::try_from(started.as_millis()).unwrap_or(i64::MAX),
+        };
+        let finish = Finish {
+            state: State::Aborted,
+            error: Some("SemiProxy stopped before the end".into()),
+            ip: String::new(),
+            tls_version: String::new(),
+            verify_error: None,
+            duration_ms: 0,
+        };
+        Record { store: store.clone(), id: store.begin(start).await, begun: Instant::now(), finish, ended: false }
+    }
+
+    fn found(&mut self, server: &Server) {
+        self.finish.ip.clone_from(&server.ip);
+        if let Some(tls) = &server.tls {
+            self.finish.tls_version.clone_from(&tls.version);
+            self.finish.verify_error.clone_from(&tls.verify_error);
+        }
+    }
+
+    async fn end(mut self, state: State, error: Option<String>) {
+        self.finish.state = state;
+        self.finish.error = error;
+        let finish = self.finished();
+        self.store.finish(self.id, finish).await;
+    }
+
+    fn finished(&mut self) -> Finish {
+        self.ended = true;
+        self.finish.duration_ms = u32::try_from(self.begun.elapsed().as_millis()).unwrap_or(u32::MAX);
+        self.finish.clone()
+    }
+}
+
+impl Drop for Record {
+    fn drop(&mut self) {
+        if !self.ended {
+            let finish = self.finished();
+            self.store.finish_now(self.id, finish);
+        }
+    }
+}
+
+/// Answers a client until one of the two has enough.
+pub(crate) async fn serve(context: Arc<Context>, mut client: Connection, via: Via) {
+    // The last server stays connected, as most requests go to the one before.
+    let mut last: Option<Server> = None;
+    loop {
+        let head = match timeout(HEAD_TIMEOUT, read_head(&mut client.stream, &mut client.buffer)).await {
+            Ok(Ok(Some(head))) if head.request().is_some() => head,
+            Ok(Ok(Some(_)) | Err(HeadTrouble::NotHttp)) => {
+                return refuse(client, "400 Bad Request", "This is not an HTTP request", "").await;
+            }
+            // It is gone, or has nothing to say.
+            Ok(Ok(None) | Err(HeadTrouble::Left)) | Err(_) => return close(client).await,
+        };
+        let (method, target, _) = head.request().unwrap_or_default();
+        let method = method.to_vec();
+        let (place, head) = match &via {
+            Via::Tunnel(place) => (place.clone(), head),
+            Via::Proxy => match parse_target(target) {
+                Some((place, path)) => {
+                    let head = head.with_target(&path).without_header("Proxy-Connection");
+                    (place, head)
+                }
+                None => {
+                    let text = "SemiProxy is a proxy: a browser has to be told to send its requests through it.";
+                    return refuse(client, "400 Bad Request", "This is not a request for a proxy", text).await;
+                }
+            },
+        };
+
+        let mut record = Record::begin(&context.store, &place, &head).await;
+        let framing = match request_framing(&head) {
+            Ok(framing) => framing,
+            Err(_) => {
+                let text = "Nobody could tell where this request ends";
+                record.end(State::Failed, Some(text.into())).await;
+                return refuse(client, "400 Bad Request", text, "").await;
+            }
+        };
+
+        let mut reused = true;
+        let result = loop {
+            let mut waiting = last.take().filter(|server| reused && server.place == place);
+            if let Some(server) = &mut waiting
+                && !is_waiting(&mut server.connection).await
+            {
+                waiting = None;
+            }
+            let mut server = match waiting {
+                Some(server) => server,
+                None => {
+                    reused = false;
+                    match connect(&place).await {
+                        Ok(server) => server,
+                        Err(reason) => break Err((State::Failed, reason)),
+                    }
+                }
+            };
+            record.found(&server);
+            match relay(&mut client, &mut server.connection, &record, &head, &method, framing).await {
+                Ok(answer) => break Ok((answer, server)),
+                // It has closed just now, and has not seen this one. A request without a body can simply be sent again.
+                Err(Trouble::ServerLeft { silent: true }) if reused && framing == Framing::Empty => reused = false,
+                Err(Trouble::ClientLeft) => {
+                    record.end(State::Aborted, Some(CLIENT_LEFT.into())).await;
+                    return;
+                }
+                Err(Trouble::ServerLeft { silent: true }) => {
+                    break Err((State::Failed, "The server closed the connection without an answer".into()));
+                }
+                Err(Trouble::ServerLeft { silent: false }) => {
+                    record.end(State::Aborted, Some(SERVER_LEFT.into())).await;
+                    return close(client).await;
+                }
+                Err(Trouble::NotHttp) => break Err((State::Failed, NOT_HTTP.into())),
+            }
+        };
+        match result {
+            Err((state, reason)) => {
+                record.end(state, Some(reason.clone())).await;
+                return refuse(client, "502 Bad Gateway", &format!("No answer from {}", place.host), &reason).await;
+            }
+            Ok((answer, mut server)) if answer.upgraded => {
+                tunnel(&mut client, &mut server.connection).await;
+                record.end(State::Done, None).await;
+                return;
+            }
+            Ok((answer, server)) => {
+                record.end(if answer.fault.is_some() { State::Failed } else { State::Done }, answer.fault).await;
+                if !answer.keep {
+                    return close(client).await;
+                }
+                last = Some(server);
+            }
+        }
+    }
+}
+
+/// Whether the server is still there and has not said anything that nobody has asked for.
+async fn is_waiting(server: &mut Connection) -> bool {
+    server.buffer.is_empty() && timeout(Duration::ZERO, server.stream.read(&mut [0; 1])).await.is_err()
+}
+
+/// The server and the path in the target of a request to a proxy.
+fn parse_target(target: &[u8]) -> Option<(Place, Vec<u8>)> {
+    let strip =
+        |scheme: &[u8]| target.get(..scheme.len()).filter(|start| start.eq_ignore_ascii_case(scheme)).map(|_| &target[scheme.len()..]);
+    let (rest, tls) = strip(b"http://").map(|rest| (rest, false)).or_else(|| Some((strip(b"https://")?, true)))?;
+    let end = rest.iter().position(|b| b"/?#".contains(b)).unwrap_or(rest.len());
+    let (authority, path) = rest.split_at(end);
+    let authority = authority.rsplit(|&b| b == b'@').next()?;
+    let (host, port) = parse_authority(authority, if tls { 443 } else { 80 })?;
+    let path = if path.starts_with(b"/") { path.to_vec() } else { [b"/", path].concat() };
+    Some((Place { host, port, tls }, path))
+}
+
+/// `host`, `host:port` or `[address]:port`. The host comes back without brackets.
+pub(crate) fn parse_authority(authority: &[u8], default_port: u16) -> Option<(String, u16)> {
+    let authority = str::from_utf8(authority).ok()?;
+    let (host, port) = match authority.strip_prefix('[') {
+        Some(rest) => {
+            let (host, port) = rest.split_once(']')?;
+            (host, port.strip_prefix(':').or(port.is_empty().then_some(""))?)
+        }
+        None => authority.rsplit_once(':').unwrap_or((authority, "")),
+    };
+    let port = if port.is_empty() { default_port } else { port.parse().ok()? };
+    let fine = !host.is_empty() && host.bytes().all(|b| b.is_ascii_graphic() || b >= 0x80);
+    fine.then(|| (host.to_owned(), port))
+}
+
+enum HeadTrouble {
+    Left,
+    NotHttp,
+}
+
+/// The next head, or `None` if the other side has closed the connection before one began.
+async fn read_head(stream: &mut (impl AsyncRead + Unpin), buffer: &mut Vec<u8>) -> Result<Option<Head>, HeadTrouble> {
+    loop {
+        if let Some(head) = parse_head(buffer).map_err(|_| HeadTrouble::NotHttp)? {
+            buffer.drain(..head.raw().len());
+            return Ok(Some(head));
+        }
+        match read_more(stream, buffer).await {
+            0 if buffer.is_empty() => return Ok(None),
+            0 => return Err(HeadTrouble::Left),
+            _ => {}
+        }
+    }
+}
+
+/// How much was added to the buffer. 0 means that no more will come, for whatever reason.
+async fn read_more(stream: &mut (impl AsyncRead + Unpin), buffer: &mut Vec<u8>) -> usize {
+    buffer.reserve(64 * 1024);
+    stream.read_buf(buffer).await.unwrap_or(0)
+}
+
+/// Sends the request and brings back the answer. Both at once, because a server may answer before it has seen everything.
+async fn relay(
+    client: &mut Connection,
+    server: &mut Connection,
+    record: &Record,
+    head: &Head,
+    method: &[u8],
+    framing: Framing,
+) -> Result<Answer, Trouble> {
+    let (mut client_read, mut client_write) = split(&mut client.stream);
+    let (mut server_read, mut server_write) = split(&mut server.stream);
+    let sent = AtomicBool::new(false);
+
+    let sending = async {
+        let mut reader = BodyReader::new(framing);
+        if server_write.write_all(head.raw()).await.is_ok() && server_write.flush().await.is_ok() {
+            loop {
+                let mut body = Vec::new();
+                let Ok(progress) = reader.feed(&client.buffer, &mut body) else { break };
+                if progress.consumed > 0 {
+                    if server_write.write_all(&client.buffer[..progress.consumed]).await.is_err() || server_write.flush().await.is_err() {
+                        break;
+                    }
+                    client.buffer.drain(..progress.consumed);
+                }
+                if !body.is_empty() {
+                    record.store.body(record.id, Side::Request, body).await;
+                }
+                if progress.done {
+                    sent.store(true, Ordering::Relaxed);
+                    break;
+                }
+                if read_more(&mut client_read, &mut client.buffer).await == 0 {
+                    return;
+                }
+            }
+        }
+        // Nothing is left to do but to notice when the client leaves.
+        while client.buffer.len() < MAX_AHEAD {
+            if read_more(&mut client_read, &mut client.buffer).await == 0 {
+                return;
+            }
+        }
+        std::future::pending::<()>().await;
+    };
+
+    let receiving = async {
+        let mut silent = true;
+        let answer = loop {
+            match read_head(&mut server_read, &mut server.buffer).await {
+                Ok(Some(answer)) if answer.status().is_some_and(|status| status != 101 && status < 200) => {
+                    silent = false;
+                    pass_on(&mut client_write, answer.raw()).await?;
+                }
+                Ok(Some(answer)) if answer.status().is_some() => break answer,
+                Ok(None) => return Err(Trouble::ServerLeft { silent }),
+                Err(HeadTrouble::Left) => return Err(Trouble::ServerLeft { silent: false }),
+                Ok(Some(_)) | Err(HeadTrouble::NotHttp) => return Err(Trouble::NotHttp),
+            }
+        };
+        pass_on(&mut client_write, answer.raw()).await?;
+        record.store.response_head(record.id, answer.raw().to_vec()).await;
+        if answer.status() == Some(101) {
+            return Ok(Answer { keep: false, upgraded: true, fault: None });
+        }
+        let (framing, mut fault) = match response_framing(&answer, method) {
+            Ok(framing) => (framing, None),
+            Err(error) => (Framing::UntilClose, Some(describe(error))),
+        };
+        let mut reader = BodyReader::new(framing);
+        loop {
+            let mut body = Vec::new();
+            let (consumed, done) = match reader.feed(&server.buffer, &mut body) {
+                Ok(progress) => (progress.consumed, progress.done),
+                Err(error) => {
+                    // The client gets all of it nevertheless, and may make more sense of it.
+                    fault = Some(describe(error));
+                    reader = BodyReader::new(Framing::UntilClose);
+                    (server.buffer.len(), false)
+                }
+            };
+            pass_on(&mut client_write, &server.buffer[..consumed]).await?;
+            server.buffer.drain(..consumed);
+            if !body.is_empty() {
+                record.store.body(record.id, Side::Response, body).await;
+            }
+            if done {
+                break;
+            }
+            if read_more(&mut server_read, &mut server.buffer).await == 0 {
+                reader.end().map_err(|_| Trouble::ServerLeft { silent: false })?;
+                break;
+            }
+        }
+        let keep = framing != Framing::UntilClose && fault.is_none() && stays_open(head) && stays_open(&answer);
+        Ok(Answer { keep, upgraded: false, fault })
+    };
+
+    tokio::select! {
+        biased;
+        result = receiving => result.map(|answer| Answer { keep: answer.keep && sent.load(Ordering::Relaxed), ..answer }),
+        () = sending => Err(Trouble::ClientLeft),
+    }
+}
+
+async fn pass_on(client: &mut (impl AsyncWrite + Unpin), bytes: &[u8]) -> Result<(), Trouble> {
+    client.write_all(bytes).await.map_err(|_| Trouble::ClientLeft)?;
+    client.flush().await.map_err(|_| Trouble::ClientLeft)
+}
+
+fn describe(error: BodyError) -> String {
+    match error {
+        BodyError::ConflictingLength => "The response has several lengths that differ",
+        BodyError::BadLength => "The length of the response is not a number",
+        BodyError::BadChunk => "The response has a chunk that is not valid",
+        BodyError::UnexpectedEnd => SERVER_LEFT,
+    }
+    .into()
+}
+
+/// Whether another message may follow this one on the same connection.
+fn stays_open(head: &Head) -> bool {
+    let has = |word: &[u8]| {
+        head.headers("Connection").flat_map(|value| value.split(|&b| b == b',')).any(|part| part.trim_ascii().eq_ignore_ascii_case(word))
+    };
+    if head.raw().starts_with(b"HTTP/1.0") || head.request().is_some_and(|(_, _, version)| version == b"HTTP/1.0") {
+        has(b"keep-alive")
+    } else {
+        !has(b"close")
+    }
+}
+
+/// Hands on everything in both directions until both sides are done.
+pub(crate) async fn tunnel(client: &mut Connection, server: &mut Connection) {
+    let ahead = std::mem::take(&mut client.buffer);
+    let behind = std::mem::take(&mut server.buffer);
+    if server.stream.write_all(&ahead).await.is_ok()
+        && server.stream.flush().await.is_ok()
+        && client.stream.write_all(&behind).await.is_ok()
+        && client.stream.flush().await.is_ok()
+    {
+        let _ = copy_bidirectional(&mut client.stream, &mut server.stream).await;
+    }
+}
+
+/// Answers in place of a server, and closes the connection.
+pub(crate) async fn refuse(mut client: Connection, status: &str, title: &str, text: &str) {
+    let escape = |text: &str| text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    let page = format!(
+        "<!doctype html><meta charset=utf-8><title>{title}</title>\
+         <body style=\"font:16px/1.5 system-ui,sans-serif;max-width:40em;margin:15vh auto;padding:0 1em\">\
+         <h1 style=\"font-size:1.4em\">{title}</h1><p>{text}<p style=\"color:#777\">SemiProxy",
+        title = escape(title),
+        text = escape(text),
+    );
+    let head = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        page.len()
+    );
+    let _ = client.stream.write_all(&[head.as_bytes(), page.as_bytes()].concat()).await;
+    close(client).await;
+}
+
+/// Lets the client read the end first: if something of it was not read, closing at once would throw away the answer.
+async fn close(mut client: Connection) {
+    let linger = async {
+        let _ = client.stream.shutdown().await;
+        while let Ok(1..) = client.stream.read(&mut [0; 4096]).await {}
+    };
+    let _ = timeout(Duration::from_secs(1), linger).await;
+}
