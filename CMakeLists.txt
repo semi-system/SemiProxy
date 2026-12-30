@@ -80,7 +80,8 @@ qt_add_library(app_editor STATIC app/editor/MessageEditor.cpp app/editor/Message
 target_include_directories(app_editor PUBLIC app/editor app/core)
 target_link_libraries(app_editor PUBLIC app_theme app_core scintilla)
 
-qt_add_library(app_common STATIC app/common/DataTable.cpp app/common/DataTable.h app/common/RequestTabs.cpp app/common/RequestTabs.h)
+qt_add_library(app_common STATIC app/common/DataTable.cpp app/common/DataTable.h app/common/RequestTabs.cpp app/common/RequestTabs.h
+  app/common/RuleList.cpp app/common/RuleList.h)
 target_include_directories(app_common PUBLIC app/common)
 target_link_libraries(app_common PUBLIC app_theme)
 
@@ -92,7 +93,7 @@ qt_add_library(app_settings STATIC app/settings/AppSettings.cpp app/settings/App
 target_include_directories(app_settings PUBLIC app/settings)
 target_link_libraries(app_settings PUBLIC app_theme app_core Qt6::Network)
 
-qt_add_library(app_tools STATIC app/intercept/InterceptPage.cpp app/intercept/InterceptPage.h
+qt_add_library(app_tools STATIC app/intercept/InterceptPage.cpp app/intercept/InterceptPage.h app/intercept/ReplacePage.cpp app/intercept/ReplacePage.h
   app/repeater/RepeaterPage.cpp app/repeater/RepeaterPage.h app/repeater/RepeaterTab.cpp app/repeater/RepeaterTab.h
   app/repeater/TargetDialog.cpp app/repeater/TargetDialog.h app/target/ScopePage.cpp app/target/ScopePage.h
   app/intruder/AttackWindow.cpp app/intruder/AttackWindow.h app/intruder/IntruderPage.cpp app/intruder/IntruderPage.h

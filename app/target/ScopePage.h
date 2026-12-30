@@ -7,9 +7,7 @@
 #include <optional>
 
 class CoreClient;
-class QLabel;
-class QPushButton;
-class QTableWidget;
+class RuleList;
 
 // The rules that say what the user is working on.
 class ScopePage : public QWidget
@@ -33,8 +31,6 @@ private:
 
     CoreClient *m_core;
     QList<ScopeRule> m_rules;
-    QTableWidget *m_table;
-    QPushButton *m_edit, *m_remove;
-    QLabel *m_problem;
+    RuleList *m_list;
     bool m_storing = false;
 };

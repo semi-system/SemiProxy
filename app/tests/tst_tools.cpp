@@ -8,11 +8,15 @@
 #include "MessagePane.h"
 #include "RepeaterPage.h"
 #include "RepeaterTab.h"
+#include "ReplacePage.h"
+#include "RuleList.h"
 #include "ScopePage.h"
 #include "TargetDialog.h"
 #include "Tokens.h"
 
+#include <QCheckBox>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMenuBar>
 #include <QPushButton>
 #include <QSettings>
@@ -325,6 +329,52 @@ private slots:
         QCOMPARE(m_core->scope(), QList<ScopeRule>({{true, true, u"*.example.test"_s, false}}));
     }
 
+    // Match and replace
+
+    void messagesAreChangedByRules()
+    {
+        m_window->showProxyTab(MainWindow::MatchAndReplace);
+        replace()->add({true, false, ReplaceRule::Header, {}, u"X-Added: 1"_s, false, {}});
+        replace()->add({true, false, ReplaceRule::FirstLine, u"/old"_s, u"/new"_s, false, {}});
+        const auto client = visit("/old");
+        QTRY_COMPARE(m_origin->received.size(), 1);
+        QVERIFY(m_origin->received.first().startsWith("GET /new HTTP/1.1\r\n"));
+        QVERIFY(m_origin->received.first().contains("\r\nX-Added: 1\r\n"));
+    }
+
+    void replaceRulesAreEdited()
+    {
+        m_window->showProxyTab(MainWindow::MatchAndReplace);
+        const ReplaceRule first{true, true, ReplaceRule::Body, u"a"_s, u"b"_s, false, u"first"_s};
+        const ReplaceRule second{true, false, ReplaceRule::Header, u"("_s, u"b"_s, true, u"second"_s};
+        replace()->add(first);
+        replace()->add(second);
+        QVERIFY(replace()->problemText().startsWith(u"Rule 2 does nothing"_s));
+        auto *list = replace()->findChild<RuleList *>();
+        auto *table = replace()->findChild<QTableWidget *>();
+        list->setCurrent(1);
+        named(list, u"Up"_s)->click();
+        QCOMPARE(m_core->replaceRules(), QList<ReplaceRule>({second, first}));
+        QCOMPARE(table->currentRow(), 0);
+        table->item(0, 0)->setCheckState(Qt::Unchecked);
+        QVERIFY(!m_core->replaceRules().first().enabled && replace()->problemText().isEmpty());
+        named(list, u"Remove"_s)->click();
+        replace()->findChild<QCheckBox *>()->click();
+        bool inScope = false;
+        QCOMPARE(m_core->replaceRules(&inScope), QList<ReplaceRule>({first}));
+        QVERIFY(inScope);
+        QTimer::singleShot(0, this, [&] {
+            auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            dialog->findChild<QLineEdit *>(u"with"_s)->setText(u"X: y"_s);
+            dialog->accept();
+        });
+        button(list, u"add"_s)->click();
+        QCOMPARE(m_core->replaceRules().last(), (ReplaceRule{true, false, ReplaceRule::Header, {}, u"X: y"_s, false, {}}));
+        // They belong to the project.
+        m_core->newProject();
+        QTRY_VERIFY(replace()->rules().isEmpty());
+    }
+
     // For people to look at: PICTURES=<folder> tst_tools pictures
     void pictures()
     {
@@ -356,6 +406,12 @@ private slots:
             scope()->add({true, false, u"https://shop.example.test/logout"_s, false});
             shoot(u"scope"_s);
             m_core->setScope({});
+            m_window->showProxyTab(MainWindow::MatchAndReplace);
+            m_core->setReplaceRules({}, false);
+            replace()->add({true, false, ReplaceRule::Header, u"^User-Agent: .*$"_s, u"User-Agent: Mozilla/5.0 (iPhone)"_s, true, u"Look like a phone"_s});
+            replace()->add({true, false, ReplaceRule::Header, {}, u"X-Forwarded-For: 127.0.0.1"_s, false, {}});
+            replace()->add({false, true, ReplaceRule::Header, u"^Content-Security-Policy:.*$"_s, {}, true, u"Allow scripts"_s});
+            shoot(u"replace"_s);
         }
         applyTheme(*qApp, Theme::Graphite);
     }
@@ -365,6 +421,15 @@ private:
     HistoryPage *history() const { return m_window->findChild<HistoryPage *>(); }
     RepeaterPage *repeater() const { return m_window->findChild<RepeaterPage *>(); }
     ScopePage *scope() const { return m_window->findChild<ScopePage *>(); }
+    ReplacePage *replace() const { return m_window->findChild<ReplacePage *>(); }
+    static QPushButton *named(const QWidget *where, const QString &text)
+    {
+        for (QPushButton *button : where->findChildren<QPushButton *>()) {
+            if (button->text() == text)
+                return button;
+        }
+        return nullptr;
+    }
     static QPushButton *button(const QWidget *where, const QString &name) { return where->findChild<QPushButton *>(name); }
     static MessageEditor *editor(const QWidget *where) { return where->findChild<MessagePane *>()->editor(); }
 

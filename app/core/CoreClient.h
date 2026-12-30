@@ -45,6 +45,10 @@ public:
     bool isInScope(const QString &url) const;
     static QString scopeProblem(const ScopeRule &rule); // or nothing
 
+    QList<ReplaceRule> replaceRules(bool *inScopeOnly = nullptr) const;
+    void setReplaceRules(const QList<ReplaceRule> &rules, bool inScopeOnly);
+    static QString replaceProblem(const ReplaceRule &rule); // or nothing
+
     QList<RepeaterRequest> repeaterTabs() const;
     // The number of the new tab. Without a name it gets the next number for a name.
     quint64 addRepeaterTab(const RepeaterRequest &request);

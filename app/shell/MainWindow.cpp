@@ -6,6 +6,7 @@
 #include "InterceptPage.h"
 #include "IntruderPage.h"
 #include "RepeaterPage.h"
+#include "ReplacePage.h"
 #include "ScopePage.h"
 #include "SettingsDialog.h"
 #include "Tokens.h"
@@ -114,6 +115,7 @@ void MainWindow::connectCore()
         const qsizetype held = m_core->held().size();
         m_proxyTabs->setTabText(Intercept, held ? tr("Intercept (%1)").arg(held) : tr("Intercept"));
     });
+    setProxyPage(MatchAndReplace, new ReplacePage(m_core));
     m_repeater = new RepeaterPage(m_core);
     setTabPage(Repeater, m_repeater);
     m_intruder = new IntruderPage(m_core);

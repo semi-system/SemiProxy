@@ -1,100 +1,45 @@
 #include "ScopePage.h"
 
 #include "CoreClient.h"
-#include "Tokens.h"
+#include "RuleList.h"
 
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QFormLayout>
-#include <QHBoxLayout>
-#include <QHeaderView>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
 #include <QScopedValueRollback>
-#include <QTableWidget>
 #include <QVBoxLayout>
 
 using namespace Qt::StringLiterals;
 
 ScopePage::ScopePage(CoreClient *core, QWidget *parent)
-    : QWidget(parent), m_core(core), m_table(new QTableWidget), m_edit(new QPushButton(tr("Edit…"))), m_remove(new QPushButton(tr("Remove"))),
-      m_problem(new QLabel)
+    : QWidget(parent), m_core(core),
+      m_list(new RuleList(tr("What you are working on. The history and Intercept can leave out everything else. A rule is the start of an "
+                             "address, such as https://example.com/api; without https:// it means both kinds, and *.example.com means every "
+                             "host below it. Without a rule that includes something, everything is in scope that is not excluded."),
+                          {{tr("Rule"), 130}, {tr("Address"), 0, true}, {tr("Kind"), 160}}, false))
 {
-    const Tokens &t = tokens();
-    auto *text = new QLabel(tr("What you are working on. The history and Intercept can leave out everything else. A rule is the start of an "
-                               "address, such as https://example.com/api; without https:// it means both kinds, and *.example.com means every "
-                               "host below it. Without a rule that includes something, everything is in scope that is not excluded."));
-    text->setWordWrap(true);
-    text->setForegroundRole(QPalette::PlaceholderText);
-    text->setMaximumWidth(900);
-
-    m_table->setColumnCount(3);
-    m_table->setHorizontalHeaderLabels({tr("Rule"), tr("Address"), tr("Kind")});
-    m_table->setSelectionBehavior(QTableWidget::SelectRows);
-    m_table->setSelectionMode(QTableWidget::SingleSelection);
-    m_table->setEditTriggers(QTableWidget::NoEditTriggers);
-    m_table->setShowGrid(false);
-    m_table->verticalHeader()->hide();
-    m_table->verticalHeader()->setSectionResizeMode(QHeaderView::Fixed);
-    m_table->verticalHeader()->setMinimumSectionSize(t.controlHeight);
-    m_table->verticalHeader()->setDefaultSectionSize(t.controlHeight);
-    m_table->horizontalHeader()->setHighlightSections(false);
-    m_table->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-    m_table->setColumnWidth(0, 130);
-    m_table->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
-    m_table->setColumnWidth(2, 160);
-
-    auto *add = new QPushButton(tr("Add…"));
-    add->setProperty("primary", true);
-    auto *buttons = new QHBoxLayout;
-    buttons->setSpacing(t.gap);
-    for (QPushButton *button : {add, m_edit, m_remove})
-        buttons->addWidget(button);
-    buttons->addWidget(m_problem, 1);
-    m_problem->setTextFormat(Qt::PlainText);
-    const auto recolor = [this] {
-        QPalette palette;
-        palette.setColor(QPalette::WindowText, tokens().s5);
-        m_problem->setPalette(palette);
-    };
-    recolor();
-    connect(themeNotifier(), &ThemeNotifier::changed, this, recolor);
-
     auto *all = new QVBoxLayout(this);
-    all->setContentsMargins(16, 14, 16, 14);
-    all->setSpacing(12);
-    all->addWidget(text);
-    all->addLayout(buttons);
-    all->addWidget(m_table, 1);
+    all->setContentsMargins(0, 0, 0, 0);
+    all->addWidget(m_list);
 
-    connect(add, &QPushButton::clicked, this, [this] {
+    connect(m_list, &RuleList::addWanted, this, [this] {
         if (const auto rule = ask({}))
-            this->add(*rule);
+            add(*rule);
     });
-    const auto edit = [this] {
-        const int row = m_table->currentRow();
-        if (row < 0)
-            return;
+    connect(m_list, &RuleList::editWanted, this, [this](int row) {
         if (const auto rule = ask(m_rules[row])) {
             m_rules[row] = *rule;
             store();
         }
-    };
-    connect(m_edit, &QPushButton::clicked, this, edit);
-    connect(m_table, &QTableWidget::cellDoubleClicked, this, edit);
-    connect(m_remove, &QPushButton::clicked, this, [this] { remove(m_table->currentRow()); });
-    connect(m_table, &QTableWidget::itemSelectionChanged, this, [this] {
-        const bool chosen = m_table->currentRow() >= 0;
-        m_edit->setEnabled(chosen);
-        m_remove->setEnabled(chosen);
     });
-    connect(m_table, &QTableWidget::itemChanged, this, [this](const QTableWidgetItem *item) {
-        if (item->column() != 0 || m_rules[item->row()].enabled == (item->checkState() == Qt::Checked))
-            return;
-        m_rules[item->row()].enabled = item->checkState() == Qt::Checked;
+    connect(m_list, &RuleList::removeWanted, this, &ScopePage::remove);
+    connect(m_list, &RuleList::toggled, this, [this](int row, bool on) {
+        m_rules[row].enabled = on;
         store();
     });
     connect(core, &CoreClient::scopeChanged, this, [this] {
@@ -133,32 +78,18 @@ void ScopePage::remove(int index)
 
 QString ScopePage::problemText() const
 {
-    return m_problem->text();
+    return m_list->problemText();
 }
 
 void ScopePage::show()
 {
-    const QSignalBlocker quiet(m_table);
-    m_problem->clear();
-    m_table->setRowCount(int(m_rules.size()));
-    for (int row = 0; row < m_rules.size(); ++row) {
-        const ScopeRule &rule = m_rules[row];
-        auto *kind = new QTableWidgetItem(rule.include ? tr("Include") : tr("Exclude"));
-        kind->setFlags(kind->flags() | Qt::ItemIsUserCheckable);
-        kind->setCheckState(rule.enabled ? Qt::Checked : Qt::Unchecked);
-        auto *address = new QTableWidgetItem(rule.text);
-        address->setFont(tokens().mono);
-        m_table->setItem(row, 0, kind);
-        m_table->setItem(row, 1, address);
-        m_table->setItem(row, 2, new QTableWidgetItem(rule.regex ? tr("Regular expression") : tr("Start of address")));
-        if (const QString problem = CoreClient::scopeProblem(rule); !problem.isEmpty() && rule.enabled) {
-            address->setForeground(tokens().s5);
-            m_problem->setText(tr("Rule %1 matches nothing: %2").arg(row + 1).arg(problem));
-        }
+    QList<RuleList::Row> rows;
+    for (const ScopeRule &rule : std::as_const(m_rules)) {
+        rows.append({rule.enabled,
+                     {rule.include ? tr("Include") : tr("Exclude"), rule.text, rule.regex ? tr("Regular expression") : tr("Start of address")},
+                     CoreClient::scopeProblem(rule)});
     }
-    const bool chosen = m_table->currentRow() >= 0 && m_table->currentRow() < m_rules.size();
-    m_edit->setEnabled(chosen);
-    m_remove->setEnabled(chosen);
+    m_list->setRows(rows);
 }
 
 std::optional<ScopeRule> ScopePage::ask(const ScopeRule &rule)
@@ -179,7 +110,7 @@ std::optional<ScopeRule> ScopePage::ask(const ScopeRule &rule)
     auto *problem = new QLabel;
     problem->setWordWrap(true);
     problem->setTextFormat(Qt::PlainText);
-    problem->setPalette(m_problem->palette());
+    problem->setForegroundRole(QPalette::PlaceholderText);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
     buttons->button(QDialogButtonBox::Ok)->setProperty("primary", true);
     form->addRow(tr("Rule"), kind);

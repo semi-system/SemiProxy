@@ -16,6 +16,7 @@ use semi_core::intruder::runner::{self, AttackInfo, Config, Phase, ResultColumn,
 use semi_core::intruder::template;
 use semi_core::proxy::intercept::{Held, InterceptConfig, Verdict};
 use semi_core::repeater::Tab;
+use semi_core::replace::Rules;
 use semi_core::sample;
 use semi_core::scope::{Scope, ScopeRule};
 use semi_core::sender::{Redirects, SendOptions, Target};
@@ -316,6 +317,11 @@ mod ffi {
         fn set_scope(self: &Core, rules: Vec<ScopeItem>);
         /// What is wrong with a rule, or nothing.
         fn scope_problem(rule: ScopeItem) -> String;
+        /// `Rules` as JSON.
+        fn replace_rules(self: &Core) -> String;
+        fn set_replace_rules(self: &Core, rules: &str);
+        /// Why the first of these rules that does nothing does nothing.
+        fn replace_problem(rules: &str) -> String;
         fn in_scope(self: &Core, url: &str) -> bool;
 
         fn repeater_tabs(self: &Core) -> Vec<TabItem>;
@@ -561,6 +567,14 @@ impl Core {
         let _ = guard(|| self.0.set_scope(Scope { rules: rules.into_iter().map(scope_rule).collect() }));
     }
 
+    fn replace_rules(&self) -> String {
+        guard(|| self.0.replace_rules().to_json()).unwrap_or_default()
+    }
+
+    fn set_replace_rules(&self, rules: &str) {
+        let _ = guard(|| Rules::from_json(rules).map(|rules| self.0.set_replace_rules(rules)));
+    }
+
     fn in_scope(&self, url: &str) -> bool {
         guard(|| self.0.scope().contains(url)).unwrap_or(false)
     }
@@ -729,6 +743,11 @@ fn version(edited: bool) -> Version {
 
 fn scope_rule(rule: ScopeItem) -> ScopeRule {
     ScopeRule { enabled: rule.enabled, include: rule.include, text: rule.text, regex: rule.regex }
+}
+
+fn replace_problem(rules: &str) -> String {
+    let problem = || Some(Rules::from_json(rules)?.problems().into_iter().next()?.1);
+    guard(problem).ok().flatten().unwrap_or_default()
 }
 
 fn scope_problem(rule: ScopeItem) -> String {

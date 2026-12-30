@@ -81,6 +81,21 @@ struct ScopeRule
     bool operator==(const ScopeRule &) const = default;
 };
 
+// What Match and replace changes. The names are those of the core.
+struct ReplaceRule
+{
+    enum Part { FirstLine, Header, Body };
+
+    bool enabled = true;
+    bool response = false;
+    Part part = Header;
+    QString find, with;
+    bool regex = false;
+    QString comment;
+
+    bool operator==(const ReplaceRule &) const = default;
+};
+
 // Where a request goes, whatever it says itself.
 struct Target
 {

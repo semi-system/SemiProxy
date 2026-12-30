@@ -2,9 +2,12 @@
 
 #include "semi_bridge_cxx/lib.h"
 
+#include <QJsonArray>
 #include <QJsonDocument>
 
 #include <exception>
+
+using namespace Qt::StringLiterals;
 
 struct CoreClient::Private
 {
@@ -383,6 +386,42 @@ static QStringList texts(const rust::Vec<rust::String> &values)
     for (const rust::String &value : values)
         list << text(value);
     return list;
+}
+
+static const QStringList partNames{u"firstline"_s, u"header"_s, u"body"_s};
+
+static QJsonObject ruleObject(const ReplaceRule &rule)
+{
+    return {{u"enabled"_s, rule.enabled}, {u"side"_s, rule.response ? u"response"_s : u"request"_s},
+            {u"part"_s, partNames[rule.part]}, {u"find"_s, rule.find},
+            {u"with"_s, rule.with}, {u"regex"_s, rule.regex},
+            {u"comment"_s, rule.comment}};
+}
+
+QList<ReplaceRule> CoreClient::replaceRules(bool *inScopeOnly) const
+{
+    const QJsonObject all = object(d->core->replace_rules());
+    if (inScopeOnly)
+        *inScopeOnly = all[u"in_scope_only"_s].toBool();
+    QList<ReplaceRule> rules;
+    for (const QJsonValue &rule : all[u"rules"_s].toArray())
+        rules.append({rule[u"enabled"_s].toBool(), rule[u"side"_s] == u"response"_s,
+                      ReplaceRule::Part(qMax(0, partNames.indexOf(rule[u"part"_s].toString()))), rule[u"find"_s].toString(),
+                      rule[u"with"_s].toString(), rule[u"regex"_s].toBool(), rule[u"comment"_s].toString()});
+    return rules;
+}
+
+void CoreClient::setReplaceRules(const QList<ReplaceRule> &rules, bool inScopeOnly)
+{
+    QJsonArray items;
+    for (const ReplaceRule &rule : rules)
+        items.append(ruleObject(rule));
+    d->core->set_replace_rules(json({{u"rules"_s, items}, {u"in_scope_only"_s, inScopeOnly}}));
+}
+
+QString CoreClient::replaceProblem(const ReplaceRule &rule)
+{
+    return text(semi::replace_problem(json({{u"rules"_s, QJsonArray{ruleObject(rule)}}, {u"in_scope_only"_s, false}})));
 }
 
 QList<IntruderRequest> CoreClient::intruderTabs() const
