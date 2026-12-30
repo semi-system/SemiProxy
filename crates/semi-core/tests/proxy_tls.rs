@@ -98,6 +98,25 @@ async fn an_unknown_protocol_passes_through() {
     setup.row_when(1, State::Done).await;
 }
 
+/// On a slow network, or on a computer that is busy.
+#[tokio::test]
+async fn a_client_that_takes_its_time_is_recorded_as_well() {
+    let setup = Setup::new().await;
+    let server = TestServer::tls(Script::Reply(OK.to_vec()), TlsOptions::default()).await;
+    let client = connect(&setup, &format!("localhost:{}", server.port())).await;
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    let mut client = secure(client, "localhost", Some(&setup.ca.certificate_pem())).await.expect("our certificate");
+    expect(&mut client, REQUEST, OK).await;
+    assert_eq!(setup.row_when(1, State::Done).await.target, "/secret");
+
+    // Also if the server cannot be reached: the reason comes as a page.
+    let client = connect(&setup, "does-not-exist.invalid:443").await;
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    let mut client = secure(client, "does-not-exist.invalid", Some(&setup.ca.certificate_pem())).await.expect("our certificate");
+    client.write_all(REQUEST).await.unwrap();
+    assert!(read_to_end(&mut client).await.starts_with(b"HTTP/1.1 502 "));
+}
+
 #[tokio::test]
 async fn a_client_that_refuses_the_certificate_is_a_row() {
     let setup = Setup::new().await;

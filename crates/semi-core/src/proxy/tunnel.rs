@@ -18,7 +18,7 @@ use super::{Connection, Context, Stream};
 use crate::store::State;
 use crate::tls::{CONNECT_TIMEOUT, reason};
 
-/// How long to wait for the client to speak. In some protocols the server is the first.
+/// How long only the client is listened to. In some protocols the server is the first to speak, but nearly never.
 const PATIENCE: Duration = Duration::from_millis(500);
 /// The first byte of every TLS connection.
 const HANDSHAKE: u8 = 0x16;
@@ -53,8 +53,20 @@ async fn run(context: Arc<Context>, mut client: Connection, head: Head) {
     if !confirm(&mut client).await {
         return;
     }
-    if client.buffer.is_empty() && timeout(PATIENCE, read_more(&mut client.stream, &mut client.buffer)).await == Ok(0) {
-        return; // It only wanted to be connected already, as browsers often do.
+    if client.buffer.is_empty() {
+        match timeout(PATIENCE, read_more(&mut client.stream, &mut client.buffer)).await {
+            Ok(0) => return, // It only wanted to be connected already, as browsers often do.
+            Ok(_) => {}
+            Err(_) => match first_to_speak(&mut client, &place).await {
+                Speaker::Client => {}
+                Speaker::Nobody => return,
+                Speaker::Server(mut server) => {
+                    let record = Record::begin(&context.store, &place, &head).await;
+                    copy_both(&mut client, &mut server).await;
+                    return record.end(State::Done, None).await;
+                }
+            },
+        }
     }
     match client.buffer.first() {
         Some(&HANDSHAKE) => {
@@ -75,6 +87,34 @@ async fn run(context: Arc<Context>, mut client: Connection, head: Head) {
                 Err(why) => record.end(State::Failed, Some(why)).await,
             }
         }
+    }
+}
+
+enum Speaker {
+    Client,
+    Server(Connection),
+    Nobody,
+}
+
+/// A client may just be slow, so its silence alone does not tell anything about the protocol.
+async fn first_to_speak(client: &mut Connection, place: &Place) -> Speaker {
+    // If the server cannot be reached, the client learns that once it has said what it wants.
+    let mut server = connect_tcp(&place.host, place.port).await.ok().map(Connection::new);
+    let answer = async {
+        match &mut server {
+            Some(server) => read_more(&mut server.stream, &mut server.buffer).await,
+            None => std::future::pending().await,
+        }
+    };
+    let from_client = tokio::select! {
+        biased;
+        size = read_more(&mut client.stream, &mut client.buffer) => Some(size),
+        _ = answer => None,
+    };
+    match (from_client, server) {
+        (Some(1..), _) => Speaker::Client,
+        (None, Some(server)) => Speaker::Server(server),
+        _ => Speaker::Nobody,
     }
 }
 

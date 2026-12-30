@@ -188,7 +188,7 @@ jobs:
           foreach ($theme in "graphite", "paper") {
             foreach ($scale in "1.0", "1.5") {
               $picture = "$PWD\pictures\$theme-$scale.png"
-              $program = Start-Process -PassThru "$PWD\unpacked\SemiProxy\semiproxy.exe" -ArgumentList "--data", "$PWD\started", "--theme", $theme, "--scale", $scale, "--screenshot", $picture -WorkingDirectory $env:SystemRoot
+              $program = Start-Process -PassThru "$PWD\unpacked\SemiProxy\semiproxy.exe" -ArgumentList "--demo", "1000", "--data", "$PWD\started", "--theme", $theme, "--scale", $scale, "--screenshot", $picture -WorkingDirectory $env:SystemRoot
               $null = $program.Handle # Without it the exit code is lost.
               if (-not $program.WaitForExit(60000)) { $program.Kill(); throw "it did not end" }
               if ($program.ExitCode -ne 0 -or -not (Test-Path $picture)) { throw "it ended with $($program.ExitCode)" }
@@ -203,7 +203,7 @@ jobs:
           status=0
           for theme in graphite paper; do
             for scale in 1.0 1.5; do
-              timeout 60 unpacked/SemiProxy/semiproxy --data "$PWD/started" --theme $theme --scale $scale --screenshot pictures/$theme-$scale.png || status=$?
+              timeout 60 unpacked/SemiProxy/semiproxy --demo 1000 --data "$PWD/started" --theme $theme --scale $scale --screenshot pictures/$theme-$scale.png || status=$?
             done
           done
           mv qt-away qt

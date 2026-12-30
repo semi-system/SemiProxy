@@ -180,9 +180,9 @@ private slots:
     void scrollingHundredThousandRows()
     {
 #ifdef NDEBUG
-        const int rows = 100'000;
+        const int rows = 100'000, allowed = 50;
 #else
-        const int rows = 10'000; // Making them takes too long in a program that is not optimized.
+        const int rows = 10'000, allowed = 250; // Without optimization, and maybe with a sanitizer, it only has to work.
 #endif
         fill(rows);
         QList<qint64> times;
@@ -195,7 +195,7 @@ private slots:
             times << timer.nsecsElapsed() / 1'000'000;
         }
         std::sort(times.begin(), times.end());
-        QVERIFY2(times[190] < 50, qPrintable(u"%1 ms"_s.arg(times[190])));
+        QVERIFY2(times[190] < allowed, qPrintable(u"%1 ms"_s.arg(times[190])));
     }
 
 private:

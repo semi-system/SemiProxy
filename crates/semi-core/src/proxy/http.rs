@@ -1,7 +1,10 @@
 //! Requests and their responses, one after the other on the same connection.
 
+use std::future::poll_fn;
+use std::pin::pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::Poll;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use semi_http::{BodyError, BodyReader, Framing, Head, parse_head, request_framing, response_framing};
@@ -214,7 +217,11 @@ pub(crate) async fn serve(context: Arc<Context>, mut client: Connection, via: Vi
 
 /// Whether the server is still there and has not said anything that nobody has asked for.
 async fn is_waiting(server: &mut Connection) -> bool {
-    server.buffer.is_empty() && timeout(Duration::ZERO, server.stream.read(&mut [0; 1])).await.is_err()
+    let mut byte = [0; 1];
+    let mut read = pin!(server.stream.read(&mut byte));
+    // Asked once, without a timer: that would take a whole millisecond for every request.
+    let silent = poll_fn(|task| Poll::Ready(read.as_mut().poll(task).is_pending())).await;
+    silent && server.buffer.is_empty()
 }
 
 /// The server and the path in the target of a request to a proxy.
