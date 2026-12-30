@@ -97,6 +97,7 @@ IntruderTab::IntruderTab(CoreClient *core, const IntruderRequest &request, QWidg
     all->addLayout(bar);
     all->addWidget(split, 1);
 
+    m_request->editor()->setPositionSign(MARK);
     load(request.config);
     m_later->setSingleShot(true);
     m_later->setInterval(400);
@@ -149,7 +150,7 @@ QWidget *IntruderTab::makeSettings()
     };
 
     section(tr("Payloads"));
-    all->addWidget(m_set);
+    m_payloads->addHead(tr("Payload position"), m_set);
     all->addWidget(m_payloads);
 
     section(tr("Connections"));
@@ -328,13 +329,25 @@ void IntruderTab::check()
     // More than are needed are kept: somebody may only have taken away a mark for a moment.
     while (m_sets.size() < needed)
         m_sets << PayloadPanel::emptySet();
-    if (m_set->count() != needed) {
+    QStringList names{tr("All payload positions")};
+    if (several) {
+        const QList<QByteArray> parts = m_request->bytes().split(MARK.back()); // The sign is two bytes, and its last one is enough.
+        names.clear();
+        for (int i = 0; i < needed; ++i) {
+            QByteArray value = parts.value(i * 2 + 1);
+            value.chop(1);
+            names << tr("%1 – %2").arg(i + 1).arg(QString::fromUtf8(value.left(40)).simplified());
+        }
+    }
+    QStringList shown;
+    for (int i = 0; i < m_set->count(); ++i)
+        shown << m_set->itemText(i);
+    if (shown != names) {
         const QSignalBlocker quiet(m_set);
         m_set->clear();
-        for (int i = 0; i < needed; ++i)
-            m_set->addItem(tr("Payload set %1, for position %1").arg(i + 1));
+        m_set->addItems(names);
     }
-    m_set->setVisible(several);
+    m_set->setEnabled(several);
     if (m_shownSet >= needed)
         chooseSet(0);
     m_set->setCurrentIndex(m_shownSet);
@@ -343,6 +356,7 @@ void IntruderTab::check()
     const qint64 total = CoreClient::checkAttack(config(), &error);
     if (error.isEmpty() && total == 1)
         error = tr("There are no payloads yet");
+    m_payloads->setRequestCount(total < 0 ? tr("Endless") : QLocale::c().toString(error.isEmpty() ? total : 0));
     m_start->setEnabled(error.isEmpty());
     m_info->setText(!error.isEmpty() ? error : total < 0 ? tr("As many requests as you like") : tr("%1 requests").arg(QLocale::c().toString(total)));
     QPalette palette;

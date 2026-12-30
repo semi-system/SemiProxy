@@ -5,6 +5,7 @@
 
 class QCheckBox;
 class QComboBox;
+class QFormLayout;
 class QLabel;
 class QLineEdit;
 class QListWidget;
@@ -24,6 +25,9 @@ public:
     QJsonObject set() const;
     void show(const QJsonObject &set);
     static QJsonObject emptySet();
+    void addHead(const QString &name, QWidget *widget); // above everything else
+    void setRequestCount(const QString &text);
+    QString payloadCountText() const;
 
 signals:
     void changed();
@@ -31,8 +35,12 @@ signals:
 private:
     void makeSources();
     void makeSteps();
-    void addStep(const QJsonObject &step);
+    void replaceItems(const QString &text);
+    void addItems(QString text);
+    void removeItems();
     void showSteps();
+    void updateButtons();
+    void showCount();
     static QString describe(const QJsonObject &step);
 
     QComboBox *m_kind;
@@ -45,9 +53,10 @@ private:
     QSpinBox *m_count;
     QCheckBox *m_endless;
     QListWidget *m_steps;
-    QPushButton *m_removeStep, *m_upStep;
+    QPushButton *m_editStep, *m_removeStep, *m_upStep, *m_downStep;
+    QFormLayout *m_head;
+    QLabel *m_payloadCount, *m_requestCount;
     QCheckBox *m_encode;
     QLineEdit *m_signs;
     QList<QJsonObject> m_stepList;
-    bool m_loading = false;
 };

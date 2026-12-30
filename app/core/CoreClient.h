@@ -72,6 +72,10 @@ public:
     void closeIntruderTab(quint64 tab);
     // How many requests it will send, or -1 if that cannot be counted.
     static qint64 checkAttack(const QJsonObject &config, QString *error);
+    static qint64 payloadCount(const QJsonObject &set, QString *error);
+    // Payloads for a quick look.
+    static QStringList listNames();
+    static QStringList listItems(const QString &name);
     static QJsonObject attackConfig(const Target &target, const QByteArray &request);
     static QByteArray autoMark(const QByteArray &request);
     static QByteArray clearMarks(const QByteArray &request);

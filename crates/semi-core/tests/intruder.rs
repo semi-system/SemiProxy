@@ -1,6 +1,7 @@
 use semi_core::codec::Codec;
 use semi_core::intruder::attack::{Attack, Kind, Shot};
-use semi_core::intruder::payloads::{PayloadSet, Source, Step};
+use semi_core::intruder::lists;
+use semi_core::intruder::payloads::{PayloadSet, Source, Stage, Step};
 use semi_core::intruder::template::{Template, auto_mark, clear_marks};
 
 fn list(items: &[&str]) -> PayloadSet {
@@ -103,7 +104,7 @@ fn what_cannot_work_is_told_before() {
     let still = PayloadSet::new(Source::Numbers { from: 1, to: 5, step: 0, digits: 0 });
     assert!(error("§a§", Kind::Sniper, &[still]).contains("step"));
     let mut regex = list(&["1"]);
-    regex.steps = vec![Step::Replace { pattern: "(".into(), with: String::new() }];
+    regex.steps = vec![Step::Replace { pattern: "(".into(), with: String::new() }.into()];
     assert!(error("§a§", Kind::Sniper, &[regex]).contains("unclosed"));
 }
 
@@ -132,10 +133,33 @@ fn a_file_is_read_line_by_line_as_it_is() {
 }
 
 #[test]
+fn steps_can_be_left_out() {
+    let mut set = PayloadSet::new(Source::List { items: vec!["a".into()] });
+    set.steps = vec![Step::Upper.into(), Stage { step: Step::Suffix { text: "b".into() }, off: true }];
+    assert_eq!(all(&set), ["A"]);
+    let text = serde_json::to_string(&set.steps).unwrap();
+    assert_eq!(text, r#"[{"kind":"upper"},{"kind":"suffix","text":"b","off":true}]"#);
+    assert_eq!(serde_json::from_str::<Vec<Stage>>(&text).unwrap(), set.steps);
+}
+
+#[test]
+fn there_are_lists_for_a_quick_look() {
+    for name in lists::names() {
+        let items = lists::items(name);
+        assert!(!items.is_empty(), "{name}");
+        let mut once = items.clone();
+        once.sort_unstable();
+        once.dedup();
+        assert_eq!(once.len(), items.len(), "{name}");
+    }
+    assert!(lists::items("nothing").is_empty());
+}
+
+#[test]
 fn payloads_go_through_all_steps() {
     let mut set = list(&["Ab c"]);
     let mut check = |steps: Vec<Step>, expected: &str| {
-        set.steps = steps;
+        set.steps = steps.into_iter().map(Stage::from).collect();
         assert_eq!(all(&set), [expected], "{:?}", set.steps);
     };
     check(vec![Step::Prefix { text: "x-".into() }, Step::Suffix { text: "-y".into() }], "x-Ab c-y");

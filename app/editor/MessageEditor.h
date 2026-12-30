@@ -25,7 +25,10 @@ public:
     // No message, only some text.
     void setPlain();
 
-    enum MarkKind { Changed, Removed, Added };
+    // Shows where payloads go: everything from one of these signs to the next.
+    void setPositionSign(const QByteArray &sign);
+
+    enum MarkKind { Changed, Removed, Added, Position };
     struct Mark
     {
         qsizetype from, to;
@@ -52,6 +55,7 @@ signals:
 private:
     void applyColors();
     void fitMargin();
+    void markPositions();
     void colorize(qsizetype end);
     qsizetype bodyStart();
     QByteArrayView view(qsizetype from, qsizetype length) const;
@@ -59,4 +63,6 @@ private:
     qsizetype m_bodyStart = -1; // unknown until somebody asks
     bool m_loading = false;
     bool m_plain = false;
+    QByteArray m_sign;
+    bool m_marking = false;
 };

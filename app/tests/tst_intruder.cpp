@@ -11,6 +11,7 @@
 #include "RepeaterPage.h"
 #include "Tokens.h"
 
+#include <QClipboard>
 #include <QComboBox>
 #include <QLineEdit>
 #include <QMessageBox>
@@ -21,6 +22,10 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
+#include <QListWidget>
+#include <QMenu>
+#include <QDialog>
+#include <QTimer>
 #include <QtTest>
 
 using namespace Qt::StringLiterals;
@@ -117,8 +122,8 @@ private slots:
         IntruderTab *tab = newTab("GET /?user=x HTTP/1.1\r\n\r\n");
         items(tab, u"root\nadmin\nguest"_s);
         QTRY_COMPARE(tab->infoText(), u"4 requests"_s);
-        tab->findChildren<QPlainTextEdit *>().at(1)->setPlainText(u"token"_s);
-        tab->findChildren<QPlainTextEdit *>().at(2)->setPlainText(u"token=(\\w+)"_s);
+        grep(tab).at(1)->setPlainText(u"token"_s);
+        grep(tab).at(2)->setPlainText(u"token=(\\w+)"_s);
         button(tab, u"start"_s)->click();
         QCOMPARE(page()->windows().size(), 1);
         AttackWindow *window = page()->windows().first();
@@ -184,6 +189,76 @@ private slots:
         QTRY_COMPARE(m_core->attack(id).phase, AttackInfo::Stopped);
     }
 
+    void positionsAreColoured()
+    {
+        IntruderTab *tab = newTab("GET /?a=1&b=2 HTTP/1.1\r\n\r\n");
+        MessageEditor *editor = tab->requestPane()->editor();
+        const auto coloured = [&](int at) { return editor->send(SCI_INDICATORALLONFOR, uptr_t(at)) != 0; };
+        // Both signs belong to it, and each of them is two bytes long.
+        QTRY_VERIFY(coloured(8) && coloured(12));
+        QVERIFY(!coloured(7) && !coloured(13));
+        button(tab, u"clear"_s)->click();
+        QTRY_VERIFY(!coloured(8));
+    }
+
+    void payloadsAreCollected()
+    {
+        IntruderTab *tab = newTab("GET /?a=1 HTTP/1.1\r\n\r\n");
+        PayloadPanel *panel = tab->payloads();
+        auto *list = panel->findChild<QPlainTextEdit *>();
+        QApplication::clipboard()->setText(u"one\r\ntwo\r\none\r\n"_s);
+        button(panel, u"paste"_s)->click();
+        QCOMPARE(panel->payloadCountText(), u"3"_s);
+        button(panel, u"deduplicate"_s)->click();
+        QCOMPARE(list->toPlainText(), u"one\ntwo"_s);
+        panel->findChild<QLineEdit *>(u"item"_s)->setText(u"three"_s);
+        button(panel, u"addItem"_s)->click();
+        QCOMPARE(list->toPlainText(), u"one\ntwo\nthree"_s);
+        list->moveCursor(QTextCursor::End);
+        button(panel, u"remove"_s)->click();
+        QCOMPARE(list->toPlainText(), u"one\ntwo"_s);
+        list->moveCursor(QTextCursor::Start);
+        button(panel, u"remove"_s)->click();
+        QCOMPARE(list->toPlainText(), u"two"_s);
+        button(panel, u"clearItems"_s)->click();
+        for (QAction *action : button(panel, u"lists"_s)->menu()->actions()) {
+            if (action->text().startsWith(u"Digits"_s))
+                action->trigger();
+        }
+        QCOMPARE(panel->payloadCountText(), u"10"_s);
+        QTRY_COMPARE(tab->infoText(), u"11 requests"_s);
+    }
+
+    void rulesChangePayloads()
+    {
+        PayloadPanel panel;
+        const auto steps = [&] { return panel.set()[u"steps"_s].toArray(); };
+        const auto inDialog = [&](const QString &id, const QString &kind, const QString &text) {
+            QTimer::singleShot(0, this, [=] {
+                QWidget *dialog = QApplication::activeModalWidget();
+                dialog->findChild<QComboBox *>(u"kind"_s)->setCurrentText(kind);
+                if (!text.isEmpty())
+                    dialog->findChild<QLineEdit *>(u"text"_s)->setText(text);
+                qobject_cast<QDialog *>(dialog)->accept();
+            });
+            button(&panel, id)->click();
+        };
+        inDialog(u"addRule"_s, u"Add prefix"_s, u"id-"_s);
+        inDialog(u"addRule"_s, u"Hash"_s, {});
+        QCOMPARE(steps(), QJsonArray({QJsonObject{{u"kind"_s, u"prefix"_s}, {u"text"_s, u"id-"_s}},
+                                      QJsonObject{{u"kind"_s, u"hash"_s}, {u"name"_s, u"MD5"_s}}}));
+        button(&panel, u"ruleUp"_s)->click();
+        QCOMPARE(steps().first()[u"kind"_s].toString(), u"hash"_s);
+        button(&panel, u"ruleDown"_s)->click();
+        panel.findChild<QListWidget *>(u"rules"_s)->item(1)->setCheckState(Qt::Unchecked);
+        QCOMPARE(steps().last()[u"off"_s].toBool(), true);
+        panel.findChild<QListWidget *>(u"rules"_s)->setCurrentRow(0);
+        inDialog(u"editRule"_s, u"Add suffix"_s, u"-end"_s);
+        QCOMPARE(steps().first().toObject(), (QJsonObject{{u"kind"_s, u"suffix"_s}, {u"text"_s, u"-end"_s}}));
+        button(&panel, u"removeRule"_s)->click();
+        QCOMPARE(steps().size(), 1);
+    }
+
     void severalSetsForSeveralPlaces()
     {
         IntruderTab *tab = newTab("GET /?a=1&b=2 HTTP/1.1\r\n\r\n");
@@ -229,7 +304,11 @@ private slots:
             applyTheme(*qApp, theme);
             IntruderTab *tab = newTab("GET /login?user=x&pin=1234 HTTP/1.1\r\nHost: shop.example.test\r\n\r\n");
             items(tab, u"root\nadmin\nguest\ntest\noperator"_s);
-            tab->findChildren<QPlainTextEdit *>().at(2)->setPlainText(u"token=(\\w+)"_s);
+            QJsonObject set = tab->payloads()->set();
+            set[u"steps"_s] = QJsonArray{QJsonObject{{u"kind"_s, u"prefix"_s}, {u"text"_s, u"corp-"_s}, {u"off"_s, true}}, QJsonObject{{u"kind"_s, u"lower"_s}}};
+            tab->payloads()->show(set);
+            emit tab->payloads()->changed();
+            grep(tab).at(2)->setPlainText(u"token=(\\w+)"_s);
             QTRY_VERIFY(tab->infoText().contains(u"requests"_s));
             m_window->showTab(MainWindow::Intruder);
             QTest::qWait(150);
@@ -250,6 +329,8 @@ private:
     IntruderPage *page() const { return m_window->findChild<IntruderPage *>(); }
     static QPushButton *button(const QWidget *where, const QString &name) { return where->findChild<QPushButton *>(name); }
     static QByteArray text(const IntruderTab *tab) { return tab->requestPane()->editor()->bytes(); }
+    // The one with the payloads comes first.
+    static QList<QPlainTextEdit *> grep(const IntruderTab *tab) { return tab->findChildren<QPlainTextEdit *>(); }
     static void items(const IntruderTab *tab, const QString &text) { tab->payloads()->findChild<QPlainTextEdit *>()->setPlainText(text); }
 
     IntruderTab *newTab(const QByteArray &request)

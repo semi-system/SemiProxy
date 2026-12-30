@@ -7,6 +7,7 @@
 #include <QComboBox>
 #include <QHeaderView>
 #include <QLineEdit>
+#include <QListWidget>
 #include <QMenu>
 #include <QPainter>
 #include <QPainterPath>
@@ -455,7 +456,8 @@ QSize SemiStyle::sizeFromContents(ContentsType type, const QStyleOption *option,
         return {QProxyStyle::sizeFromContents(type, option, size, widget).width(), t.controlHeight};
     case CT_ItemViewItem: {
         const QSize usual = QProxyStyle::sizeFromContents(type, option, size, widget);
-        return qobject_cast<const QTreeView *>(widget) ? QSize(usual.width(), std::max(usual.height(), 23)) : usual;
+        const bool roomy = qobject_cast<const QTreeView *>(widget) || qobject_cast<const QListWidget *>(widget);
+        return roomy ? QSize(usual.width(), std::max(usual.height(), 23)) : usual;
     }
     case CT_MenuBarItem:
         return {size.width() + 18, t.controlHeight};

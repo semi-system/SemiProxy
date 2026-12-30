@@ -12,6 +12,7 @@ use semi_core::compare::{Difference, Span, Unit};
 use semi_core::engine::{Engine, Event, MessageView, Table};
 use semi_core::filter::{Column, Filter, Sort};
 use semi_core::intruder::attack::Kind;
+use semi_core::intruder::lists;
 use semi_core::intruder::payloads::{PayloadSet, Source};
 use semi_core::intruder::runner::{self, AttackInfo, Config, Phase, ResultColumn, ResultRow};
 use semi_core::intruder::template;
@@ -382,6 +383,10 @@ mod ffi {
         fn intruder_close(self: &Core, id: u64) -> Result<()>;
         /// How many requests it will send, or -1 if that cannot be counted. Fails if it cannot start.
         fn intruder_check(config: &str) -> Result<i64>;
+        /// How many payloads a set has, or -1 if that cannot be counted.
+        fn payload_count(set: &str) -> Result<i64>;
+        fn list_names() -> Vec<String>;
+        fn list_items(name: &str) -> Vec<String>;
         /// For a request that may be worth attacking. Marks are set by themselves.
         fn intruder_config(target: TargetItem, request: &[u8]) -> String;
         fn auto_mark(request: &[u8]) -> Vec<u8>;
@@ -876,6 +881,19 @@ fn result_item(row: ResultRow) -> ResultItem {
 fn intruder_check(config: &str) -> Result<i64, String> {
     let config = Config::from_json(config)?;
     Ok(guarded(|| config.check())?.and_then(|total| i64::try_from(total).ok()).unwrap_or(-1))
+}
+
+fn payload_count(set: &str) -> Result<i64, String> {
+    let set: PayloadSet = PayloadSet::from_json(set)?;
+    Ok(guarded(|| set.count())?.and_then(|count| i64::try_from(count).ok()).unwrap_or(-1))
+}
+
+fn list_names() -> Vec<String> {
+    lists::names().map(str::to_owned).collect()
+}
+
+fn list_items(name: &str) -> Vec<String> {
+    lists::items(name).into_iter().map(str::to_owned).collect()
 }
 
 fn intruder_config(target: TargetItem, request: &[u8]) -> String {

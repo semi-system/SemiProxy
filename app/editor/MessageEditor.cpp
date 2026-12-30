@@ -5,6 +5,7 @@
 #include <QScopedValueRollback>
 
 #include <algorithm>
+#include <utility>
 
 using namespace Qt::StringLiterals;
 
@@ -57,6 +58,9 @@ MessageEditor::MessageEditor(QWidget *parent) : ScintillaEditBase(parent)
             m_bodyStart = -1;
         if ((int(type) & int(text)) && !m_loading)
             emit edited();
+        // Marks cannot be set while the text is changing.
+        if ((int(type) & int(text)) && !m_sign.isEmpty() && !std::exchange(m_marking, true))
+            QMetaObject::invokeMethod(this, &MessageEditor::markPositions, Qt::QueuedConnection);
     });
 }
 
@@ -81,7 +85,7 @@ void MessageEditor::applyColors()
     for (const int element : {SC_ELEMENT_SELECTION_BACK, SC_ELEMENT_SELECTION_INACTIVE_BACK, SC_ELEMENT_SELECTION_ADDITIONAL_BACK})
         send(SCI_SETELEMENTCOLOUR, element, opaque(t.sel));
     send(SCI_SETELEMENTCOLOUR, SC_ELEMENT_CARET, opaque(t.ink));
-    for (const MarkKind kind : {Changed, Removed, Added}) {
+    for (const MarkKind kind : {Changed, Removed, Added, Position}) {
         const int indicator = FIRST_MARK + kind;
         send(SCI_INDICSETSTYLE, indicator, INDIC_FULLBOX);
         send(SCI_INDICSETUNDER, indicator, 1);
@@ -179,14 +183,15 @@ QColor MessageEditor::markColor(MarkKind kind)
     switch (kind) {
     case Changed: return highlight(2);
     case Removed: return highlight(1);
-    case Added: return highlight(4);
+    case Added:
+    case Position: return highlight(4);
     }
     return {};
 }
 
 void MessageEditor::setMarks(const QList<Mark> &marks)
 {
-    for (const MarkKind kind : {Changed, Removed, Added}) {
+    for (const MarkKind kind : {Changed, Removed, Added, Position}) {
         send(SCI_SETINDICATORCURRENT, uptr_t(FIRST_MARK + kind));
         send(SCI_INDICATORCLEARRANGE, 0, send(SCI_GETLENGTH));
         for (const Mark &mark : marks) {
@@ -194,6 +199,27 @@ void MessageEditor::setMarks(const QList<Mark> &marks)
                 send(SCI_INDICATORFILLRANGE, uptr_t(mark.from), mark.to - mark.from);
         }
     }
+}
+
+void MessageEditor::setPositionSign(const QByteArray &sign)
+{
+    m_sign = sign;
+    markPositions();
+}
+
+void MessageEditor::markPositions()
+{
+    m_marking = false;
+    const QByteArray text = bytes();
+    QList<Mark> marks;
+    for (qsizetype from = text.indexOf(m_sign); from >= 0;) {
+        const qsizetype to = text.indexOf(m_sign, from + m_sign.size());
+        if (to < 0)
+            break;
+        marks.append({from, to + m_sign.size(), Position});
+        from = text.indexOf(m_sign, to + m_sign.size());
+    }
+    setMarks(marks);
 }
 
 void MessageEditor::choose(qsizetype from, qsizetype to)

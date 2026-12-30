@@ -1,43 +1,38 @@
 #include "PayloadPanel.h"
 
 #include "CoreClient.h"
+#include "RuleDialog.h"
 #include "Tokens.h"
 
 #include <QCheckBox>
+#include <QClipboard>
 #include <QComboBox>
 #include <QFile>
 #include <QFileDialog>
 #include <QFormLayout>
+#include <QGridLayout>
+#include <QGuiApplication>
 #include <QHBoxLayout>
-#include <QInputDialog>
 #include <QJsonArray>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QLocale>
 #include <QMenu>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScopedValueRollback>
 #include <QSpinBox>
 #include <QStackedWidget>
+#include <QTextCursor>
 #include <QVBoxLayout>
 
 using namespace Qt::StringLiterals;
 
 // Those of Burp, and the space, which would end the target of a request.
 static const QString SIGNS = u" ./\\=<>?+&*;:\"{}|^`#"_s;
+static const int BUTTONS = 98; // The same width in both columns.
 static const QStringList KINDS{u"list"_s, u"file"_s, u"numbers"_s, u"brute"_s, u"null"_s};
-static const QList<std::pair<QString, Codec>> CODECS{{u"url"_s, Codec::Url}, {u"urlall"_s, Codec::UrlAll}, {u"html"_s, Codec::Html},
-                                                     {u"base64"_s, Codec::Base64}, {u"hex"_s, Codec::Hex}};
-
-static QString codecName(const QString &codec)
-{
-    static const QHash<QString, QString> names{{u"url"_s, PayloadPanel::tr("URL")}, {u"urlall"_s, PayloadPanel::tr("URL, every character")},
-                                               {u"html"_s, PayloadPanel::tr("HTML")}, {u"base64"_s, PayloadPanel::tr("Base64")},
-                                               {u"hex"_s, PayloadPanel::tr("Hex")}};
-    return names.value(codec, codec);
-}
-
 static QSpinBox *number(int from, int to, int value)
 {
     auto *box = new QSpinBox;
@@ -49,7 +44,8 @@ static QSpinBox *number(int from, int to, int value)
 }
 
 PayloadPanel::PayloadPanel(QWidget *parent)
-    : QWidget(parent), m_kind(new QComboBox), m_sources(new QStackedWidget), m_encode(new QCheckBox(tr("URL-encode these characters"))),
+    : QWidget(parent), m_kind(new QComboBox), m_sources(new QStackedWidget), m_head(new QFormLayout), m_payloadCount(new QLabel), m_requestCount(new QLabel),
+      m_encode(new QCheckBox(tr("URL-encode these characters"))),
       m_signs(new QLineEdit)
 {
     m_kind->addItems({tr("Simple list"), tr("File, line by line"), tr("Numbers"), tr("Brute force"), tr("Null payloads")});
@@ -59,13 +55,27 @@ PayloadPanel::PayloadPanel(QWidget *parent)
     auto *all = new QVBoxLayout(this);
     all->setContentsMargins(0, 0, 0, 0);
     all->setSpacing(tokens().gap);
-    all->addWidget(m_kind);
+    m_head->setVerticalSpacing(6);
+    m_head->addRow(tr("Payload type"), m_kind);
+    m_head->addRow(tr("Payload count"), m_payloadCount);
+    m_head->addRow(tr("Request count"), m_requestCount);
+    all->addLayout(m_head);
+    const auto section = [all](const QString &title, const QString &about) {
+        auto *name = new QLabel(title), *text = new QLabel(about);
+        QFont bold = tokens().ui;
+        bold.setWeight(QFont::DemiBold);
+        name->setFont(bold);
+        text->setForegroundRole(QPalette::PlaceholderText);
+        text->setWordWrap(true);
+        all->addSpacing(10);
+        all->addWidget(name);
+        all->addWidget(text);
+    };
+    section(tr("Payload configuration"), tr("What is put in place of what is marked in the request."));
     all->addWidget(m_sources);
-    auto *processing = new QLabel(tr("Then each payload goes through"));
-    processing->setForegroundRole(QPalette::PlaceholderText);
-    all->addSpacing(4);
-    all->addWidget(processing);
+    section(tr("Payload processing"), tr("Every payload goes through these rules, one after the other, before it is used."));
     makeSteps();
+    section(tr("Payload encoding"), tr("These characters would mean something else in most parts of a request."));
     all->addWidget(m_encode);
     all->addWidget(m_signs);
 
@@ -73,6 +83,7 @@ PayloadPanel::PayloadPanel(QWidget *parent)
         m_sources->setCurrentIndex(kind);
         emit changed();
     });
+    connect(this, &PayloadPanel::changed, this, &PayloadPanel::showCount);
     connect(m_encode, &QCheckBox::toggled, m_signs, &QLineEdit::setEnabled);
     connect(m_encode, &QCheckBox::toggled, this, &PayloadPanel::changed);
     connect(m_signs, &QLineEdit::textEdited, this, &PayloadPanel::changed);
@@ -93,25 +104,57 @@ void PayloadPanel::makeSources()
         return layout;
     };
 
-    auto *list = new QVBoxLayout(page());
+    auto *list = new QGridLayout(page());
     list->setContentsMargins(0, 0, 0, 0);
+    list->setSpacing(6);
     m_items = new QPlainTextEdit;
     m_items->setPlaceholderText(tr("One payload in every line"));
     m_items->setFont(tokens().mono);
-    m_items->setFixedHeight(170);
-    auto *load = new QPushButton(tr("Add from file…"));
-    list->addWidget(m_items);
-    list->addWidget(load, 0, Qt::AlignLeft);
-    connect(load, &QPushButton::clicked, this, [this] {
+    m_items->setLineWrapMode(QPlainTextEdit::NoWrap);
+    int row = 0;
+    const auto button = [&](const QString &name, const QString &id, auto run) {
+        auto *button = new QPushButton(name);
+        button->setObjectName(id);
+        list->addWidget(button, row++, 0);
+        connect(button, &QPushButton::clicked, this, run);
+    };
+    button(tr("Paste"), u"paste"_s, [this] { addItems(QGuiApplication::clipboard()->text()); });
+    button(tr("Load…"), u"load"_s, [this] {
         QFile file(QFileDialog::getOpenFileName(this, tr("Add payloads")));
-        if (file.fileName().isEmpty() || !file.open(QIODevice::ReadOnly))
-            return;
-        QString text = QString::fromUtf8(file.readAll()).replace(u"\r\n"_s, u"\n"_s);
-        if (text.endsWith(u'\n'))
-            text.chop(1);
-        const QString before = m_items->toPlainText();
-        m_items->setPlainText(before.isEmpty() || before.endsWith(u'\n') ? before + text : before + u'\n' + text);
+        if (!file.fileName().isEmpty() && file.open(QIODevice::ReadOnly))
+            addItems(QString::fromUtf8(file.readAll()));
     });
+    button(tr("Remove"), u"remove"_s, [this] { removeItems(); });
+    button(tr("Clear"), u"clearItems"_s, [this] { replaceItems({}); });
+    button(tr("Deduplicate"), u"deduplicate"_s, [this] {
+        QStringList items = m_items->toPlainText().split(u'\n');
+        if (items.removeDuplicates() > 0)
+            replaceItems(items.join(u'\n'));
+    });
+    list->addWidget(m_items, 0, 1, row, 1);
+    m_items->setMinimumHeight(170);
+    auto *item = new QLineEdit;
+    item->setObjectName(u"item"_s);
+    item->setFont(tokens().mono);
+    item->setPlaceholderText(tr("Enter a new item"));
+    list->addWidget(item, row, 1);
+    const auto add = [this, item] {
+        if (item->text().isEmpty())
+            return;
+        addItems(item->text());
+        item->clear();
+    };
+    button(tr("Add"), u"addItem"_s, add);
+    connect(item, &QLineEdit::returnPressed, this, add);
+    auto *ready = new QPushButton(tr("Add from list"));
+    ready->setObjectName(u"lists"_s);
+    auto *lists = new QMenu(ready);
+    for (const QString &name : CoreClient::listNames())
+        lists->addAction(name, this, [this, name] { addItems(CoreClient::listItems(name).join(u'\n')); });
+    ready->setMenu(lists);
+    list->addWidget(ready, row, 0, 1, 2, Qt::AlignLeft);
+    list->setColumnStretch(1, 1);
+    list->setColumnMinimumWidth(0, BUTTONS);
 
     auto *file = new QVBoxLayout(page());
     file->setContentsMargins(0, 0, 0, 0);
@@ -168,82 +211,148 @@ void PayloadPanel::makeSources()
     connect(m_endless, &QCheckBox::toggled, this, &PayloadPanel::changed);
 }
 
+// Everything here can be undone in the text.
+void PayloadPanel::replaceItems(const QString &text)
+{
+    QTextCursor cursor(m_items->document());
+    cursor.select(QTextCursor::Document);
+    cursor.insertText(text);
+}
+
+void PayloadPanel::addItems(QString text)
+{
+    text.replace(u"\r\n"_s, u"\n"_s);
+    if (text.endsWith(u'\n'))
+        text.chop(1);
+    if (text.isEmpty())
+        return;
+    QTextCursor cursor(m_items->document());
+    cursor.movePosition(QTextCursor::End);
+    if (!m_items->document()->isEmpty() && cursor.positionInBlock() > 0)
+        text.prepend(u'\n');
+    cursor.insertText(text);
+}
+
+// All lines that the selection touches, or the one with the cursor.
+void PayloadPanel::removeItems()
+{
+    QTextCursor cursor = m_items->textCursor();
+    const int from = cursor.selectionStart(), to = cursor.selectionEnd();
+    cursor.setPosition(from);
+    cursor.movePosition(QTextCursor::StartOfBlock);
+    cursor.setPosition(to, QTextCursor::KeepAnchor);
+    cursor.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+    // With the end of a line, so that no empty one stays.
+    if (!cursor.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor)) {
+        const int end = cursor.position();
+        cursor.setPosition(std::max(0, cursor.anchor() - 1));
+        cursor.setPosition(end, QTextCursor::KeepAnchor);
+    }
+    cursor.removeSelectedText();
+}
+
 void PayloadPanel::makeSteps()
 {
     m_steps = new QListWidget;
-    m_steps->setFixedHeight(84);
-    auto *add = new QPushButton(tr("Add step"));
-    m_removeStep = new QPushButton(tr("Remove"));
-    m_upStep = new QPushButton(tr("Up"));
-    auto *menu = new QMenu(add);
-    const auto text = [this](const QString &question) {
-        bool fine = false;
-        const QString answer = QInputDialog::getText(this, tr("Add step"), question, QLineEdit::Normal, {}, &fine);
-        return fine ? std::optional(answer) : std::nullopt;
+    m_steps->setObjectName(u"rules"_s);
+    auto *grid = new QGridLayout;
+    grid->setSpacing(6);
+    int row = 0;
+    const auto button = [&](const QString &name, const QString &id, auto run) {
+        auto *button = new QPushButton(name);
+        button->setObjectName(id);
+        grid->addWidget(button, row++, 0);
+        connect(button, &QPushButton::clicked, this, run);
+        return button;
     };
-    menu->addAction(tr("Prefix…"), this, [this, text] {
-        if (const auto prefix = text(tr("Put before every payload")))
-            addStep({{u"kind"_s, u"prefix"_s}, {u"text"_s, *prefix}});
+    const auto told = [this](int row) {
+        showSteps();
+        m_steps->setCurrentRow(row);
+        emit changed();
+    };
+    button(tr("Add"), u"addRule"_s, [this, told] {
+        if (const auto step = RuleDialog::ask({}, this)) {
+            m_stepList << *step;
+            told(int(m_stepList.size()) - 1);
+        }
     });
-    menu->addAction(tr("Suffix…"), this, [this, text] {
-        if (const auto suffix = text(tr("Put after every payload")))
-            addStep({{u"kind"_s, u"suffix"_s}, {u"text"_s, *suffix}});
-    });
-    menu->addAction(tr("Replace…"), this, [this, text] {
-        const auto pattern = text(tr("Regular expression to look for"));
-        if (!pattern || pattern->isEmpty())
+    const auto edit = [this, told] {
+        const int row = m_steps->currentRow();
+        if (row < 0)
             return;
-        if (const auto with = text(tr("Put in its place ($1 is the first group)")))
-            addStep({{u"kind"_s, u"replace"_s}, {u"pattern"_s, *pattern}, {u"with"_s, *with}});
+        if (const auto step = RuleDialog::ask(m_stepList[row], this)) {
+            m_stepList[row] = *step;
+            told(row);
+        }
+    };
+    m_editStep = button(tr("Edit"), u"editRule"_s, edit);
+    m_removeStep = button(tr("Remove"), u"removeRule"_s, [this, told] {
+        const int row = m_steps->currentRow();
+        m_stepList.removeAt(row);
+        told(std::min(row, int(m_stepList.size()) - 1));
     });
-    menu->addAction(tr("Upper case"), this, [this] { addStep({{u"kind"_s, u"upper"_s}}); });
-    menu->addAction(tr("Lower case"), this, [this] { addStep({{u"kind"_s, u"lower"_s}}); });
-    QMenu *encode = menu->addMenu(tr("Encode")), *decode = menu->addMenu(tr("Decode")), *hash = menu->addMenu(tr("Hash"));
-    for (const auto &[name, codec] : CODECS) {
-        encode->addAction(codecName(name), this, [this, name] { addStep({{u"kind"_s, u"encode"_s}, {u"codec"_s, name}}); });
-        if (codec != Codec::UrlAll)
-            decode->addAction(codecName(name), this, [this, name] { addStep({{u"kind"_s, u"decode"_s}, {u"codec"_s, name}}); });
-    }
-    for (const QString &name : CoreClient::hashNames())
-        hash->addAction(name, this, [this, name] { addStep({{u"kind"_s, u"hash"_s}, {u"name"_s, name}}); });
-    add->setMenu(menu);
+    const auto move = [this, told](int by) {
+        const int row = m_steps->currentRow();
+        m_stepList.swapItemsAt(row, row + by);
+        told(row + by);
+    };
+    m_upStep = button(tr("Up"), u"ruleUp"_s, [move] { move(-1); });
+    m_downStep = button(tr("Down"), u"ruleDown"_s, [move] { move(1); });
+    m_steps->setMinimumHeight(100);
+    grid->addWidget(m_steps, 0, 1, row, 1);
+    grid->setColumnStretch(1, 1);
+    grid->setColumnMinimumWidth(0, BUTTONS);
+    qobject_cast<QVBoxLayout *>(layout())->addLayout(grid);
+    connect(m_steps, &QListWidget::itemDoubleClicked, this, edit);
+    connect(m_steps, &QListWidget::itemChanged, this, [this](const QListWidgetItem *item) {
+        QJsonObject &step = m_stepList[m_steps->row(item)];
+        if (item->checkState() == Qt::Checked)
+            step.remove(u"off"_s);
+        else
+            step[u"off"_s] = true;
+        emit changed();
+    });
+    connect(m_steps, &QListWidget::currentRowChanged, this, &PayloadPanel::updateButtons);
+}
 
-    auto *buttons = new QHBoxLayout;
-    buttons->addWidget(add);
-    buttons->addWidget(m_removeStep);
-    buttons->addWidget(m_upStep);
-    buttons->addStretch();
-    auto *all = qobject_cast<QVBoxLayout *>(layout());
-    all->addWidget(m_steps);
-    all->addLayout(buttons);
-    connect(m_removeStep, &QPushButton::clicked, this, [this] {
-        if (const int row = m_steps->currentRow(); row >= 0) {
-            m_stepList.removeAt(row);
-            showSteps();
-            emit changed();
-        }
-    });
-    connect(m_upStep, &QPushButton::clicked, this, [this] {
-        if (const int row = m_steps->currentRow(); row > 0) {
-            m_stepList.swapItemsAt(row, row - 1);
-            showSteps();
-            m_steps->setCurrentRow(row - 1);
-            emit changed();
-        }
-    });
-    connect(m_steps, &QListWidget::currentRowChanged, this, [this](int row) {
-        m_removeStep->setEnabled(row >= 0);
-        m_upStep->setEnabled(row > 0);
-    });
+void PayloadPanel::updateButtons()
+{
+    const int row = m_steps->currentRow();
+    m_editStep->setEnabled(row >= 0);
+    m_removeStep->setEnabled(row >= 0);
+    m_upStep->setEnabled(row > 0);
+    m_downStep->setEnabled(row >= 0 && row + 1 < m_stepList.size());
+}
+
+void PayloadPanel::addHead(const QString &name, QWidget *widget)
+{
+    m_head->insertRow(0, name, widget);
+}
+
+void PayloadPanel::setRequestCount(const QString &text)
+{
+    m_requestCount->setText(text);
+}
+
+QString PayloadPanel::payloadCountText() const
+{
+    return m_payloadCount->text();
+}
+
+void PayloadPanel::showCount()
+{
+    QString error;
+    const qint64 count = CoreClient::payloadCount(set(), &error);
+    m_payloadCount->setText(!error.isEmpty() ? u"–"_s : count < 0 ? tr("Endless") : QLocale::c().toString(count));
 }
 
 QString PayloadPanel::describe(const QJsonObject &step)
 {
     const QString kind = step[u"kind"_s].toString();
     if (kind == u"prefix"_s)
-        return tr("Put %1 before it").arg(step[u"text"_s].toString());
+        return tr("Add prefix: %1").arg(step[u"text"_s].toString());
     if (kind == u"suffix"_s)
-        return tr("Put %1 after it").arg(step[u"text"_s].toString());
+        return tr("Add suffix: %1").arg(step[u"text"_s].toString());
     if (kind == u"replace"_s)
         return tr("Replace %1 with %2").arg(step[u"pattern"_s].toString(), step[u"with"_s].toString());
     if (kind == u"upper"_s)
@@ -251,27 +360,22 @@ QString PayloadPanel::describe(const QJsonObject &step)
     if (kind == u"lower"_s)
         return tr("Lower case");
     if (kind == u"encode"_s)
-        return tr("Encode as %1").arg(codecName(step[u"codec"_s].toString()));
+        return tr("Encode as %1").arg(RuleDialog::codecName(step[u"codec"_s].toString()));
     if (kind == u"decode"_s)
-        return tr("Decode from %1").arg(codecName(step[u"codec"_s].toString()));
-    return tr("%1 of it").arg(step[u"name"_s].toString());
-}
-
-void PayloadPanel::addStep(const QJsonObject &step)
-{
-    m_stepList << step;
-    showSteps();
-    m_steps->setCurrentRow(int(m_stepList.size()) - 1);
-    emit changed();
+        return tr("Decode from %1").arg(RuleDialog::codecName(step[u"codec"_s].toString()));
+    return tr("Hash: %1").arg(step[u"name"_s].toString());
 }
 
 void PayloadPanel::showSteps()
 {
+    const QSignalBlocker quiet(m_steps);
     m_steps->clear();
-    for (const QJsonObject &step : m_stepList)
-        m_steps->addItem(describe(step));
-    m_removeStep->setEnabled(false);
-    m_upStep->setEnabled(false);
+    for (const QJsonObject &step : std::as_const(m_stepList)) {
+        auto *item = new QListWidgetItem(describe(step), m_steps);
+        item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
+        item->setCheckState(step[u"off"_s].toBool() ? Qt::Unchecked : Qt::Checked);
+    }
+    updateButtons();
 }
 
 QJsonObject PayloadPanel::emptySet()
@@ -346,4 +450,5 @@ void PayloadPanel::show(const QJsonObject &set)
     m_encode->setChecked(!signs.isEmpty());
     m_signs->setEnabled(!signs.isEmpty());
     m_signs->setText(signs.isEmpty() ? SIGNS : signs);
+    showCount();
 }

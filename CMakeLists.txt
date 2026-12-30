@@ -101,6 +101,7 @@ qt_add_library(app_tools STATIC app/intercept/InterceptPage.cpp app/intercept/In
   app/comparer/CompareWindow.cpp app/comparer/CompareWindow.h
   app/intruder/AttackWindow.cpp app/intruder/AttackWindow.h app/intruder/IntruderPage.cpp app/intruder/IntruderPage.h
   app/intruder/IntruderTab.cpp app/intruder/IntruderTab.h app/intruder/PayloadPanel.cpp app/intruder/PayloadPanel.h
+  app/intruder/RuleDialog.cpp app/intruder/RuleDialog.h
   app/intruder/ResultModel.cpp app/intruder/ResultModel.h)
 target_include_directories(app_tools PUBLIC app/intercept app/repeater app/target app/intruder app/decoder app/comparer)
 target_link_libraries(app_tools PUBLIC app_common app_editor app_core app_history)

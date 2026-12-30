@@ -51,11 +51,26 @@ pub enum Step {
     Replace { pattern: String, with: String },
 }
 
+/// A step in its place, where it can be left out for a while.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stage {
+    #[serde(flatten)]
+    pub step: Step,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub off: bool,
+}
+
+impl From<Step> for Stage {
+    fn from(step: Step) -> Stage {
+        Stage { step, off: false }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PayloadSet {
     pub source: Source,
     #[serde(default)]
-    pub steps: Vec<Step>,
+    pub steps: Vec<Stage>,
     /// These characters are URL-encoded in the end, because they would mean something else where the payload goes.
     #[serde(default)]
     pub encode: String,
@@ -81,9 +96,13 @@ impl PayloadSet {
         PayloadSet { source, steps: Vec::new(), encode: String::new() }
     }
 
+    pub fn from_json(text: &str) -> Result<PayloadSet, String> {
+        serde_json::from_str(text).map_err(|error| error.to_string())
+    }
+
     /// All payloads from the start. Fails with the reason if there cannot be any.
     pub fn open(&self) -> Result<Payloads, String> {
-        let steps: Vec<Ready> = self.steps.iter().map(ready).collect::<Result<_, _>>()?;
+        let steps: Vec<Ready> = self.steps.iter().filter(|stage| !stage.off).map(|stage| ready(&stage.step)).collect::<Result<_, _>>()?;
         let signs = self.encode.clone().into_bytes();
         let raw = self.source.open()?;
         Ok(Box::new(raw.map(move |payload| {

@@ -506,6 +506,23 @@ qint64 CoreClient::checkAttack(const QJsonObject &config, QString *error)
     return total;
 }
 
+qint64 CoreClient::payloadCount(const QJsonObject &set, QString *error)
+{
+    qint64 count = 0;
+    *error = attempt([&] { count = semi::payload_count(json(set)); });
+    return count;
+}
+
+QStringList CoreClient::listNames()
+{
+    return texts(semi::list_names());
+}
+
+QStringList CoreClient::listItems(const QString &name)
+{
+    return texts(semi::list_items(text(name)));
+}
+
 QJsonObject CoreClient::attackConfig(const Target &target, const QByteArray &request)
 {
     return object(semi::intruder_config(targetItem(target), slice(request)));
