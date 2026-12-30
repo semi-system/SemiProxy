@@ -9,10 +9,12 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+semi-http.workspace = true
 openssl.workspace = true
+rusqlite.workspace = true
+rustls-native-certs.workspace = true
 tokio.workspace = true
 tokio-openssl.workspace = true
-rustls-native-certs.workspace = true
 
 [dev-dependencies]
 semi-testserver.workspace = true

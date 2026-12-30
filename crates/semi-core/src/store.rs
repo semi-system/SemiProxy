@@ -1,0 +1,768 @@
+//! A project: everything that went through the proxy, in one SQLite file.
+//!
+//! One thread does all the writing. Whoever has something to write only waits if the disk is far behind.
+
+use std::collections::{BTreeSet, HashMap};
+use std::fmt;
+use std::fs::{File, TryLockError};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
+use std::thread::JoinHandle;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use semi_http::{decode_body, parse_head};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
+
+const APPLICATION_ID: u32 = 0x536d_5078;
+const VERSION: u32 = 1;
+const DEFAULT_BODY_LIMIT: u64 = 100 << 20;
+/// How much may wait to be written, in KiB. The proxy slows down then, and does not fill the memory.
+const MAX_WAITING: u32 = 64 * 1024;
+const MAX_BATCH: usize = 1000;
+/// How far into a page its title is looked for.
+const TITLE_WITHIN: usize = 64 * 1024;
+
+const SCHEMA: &str = "
+CREATE TABLE exchange(
+    id INTEGER PRIMARY KEY, host TEXT NOT NULL, port INTEGER NOT NULL, tls INTEGER NOT NULL, method TEXT NOT NULL,
+    target TEXT NOT NULL, edited INTEGER NOT NULL DEFAULT 0, status INTEGER, length INTEGER NOT NULL DEFAULT 0,
+    mime TEXT NOT NULL DEFAULT '', title TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '', color INTEGER NOT NULL DEFAULT 0,
+    tls_version TEXT NOT NULL DEFAULT '', ip TEXT NOT NULL DEFAULT '', started_ms INTEGER NOT NULL, duration_ms INTEGER,
+    state INTEGER NOT NULL DEFAULT 0, error TEXT, verify_error TEXT,
+    request_cut INTEGER NOT NULL DEFAULT 0, response_cut INTEGER NOT NULL DEFAULT 0,
+    request_head BLOB NOT NULL, response_head BLOB NOT NULL DEFAULT x'');
+CREATE TABLE body(exchange INTEGER NOT NULL, side INTEGER NOT NULL, part INTEGER NOT NULL, data BLOB NOT NULL);
+CREATE UNIQUE INDEX body_parts ON body(exchange, side, part);
+CREATE TABLE setting(key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
+";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    Request,
+    Response,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum State {
+    Running,
+    Done,
+    /// One side has left before the end.
+    Aborted,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Start {
+    pub host: String,
+    pub port: u16,
+    pub tls: bool,
+    pub method: String,
+    pub target: String,
+    pub head: Vec<u8>,
+    pub started_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Finish {
+    pub state: State,
+    pub error: Option<String>,
+    pub ip: String,
+    pub tls_version: String,
+    pub verify_error: Option<String>,
+    pub duration_ms: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Row {
+    pub id: u64,
+    pub host: String,
+    pub port: u16,
+    pub tls: bool,
+    pub method: String,
+    pub target: String,
+    pub edited: bool,
+    pub status: Option<u16>,
+    /// Of the body of the response as it was sent, also if not all of it is kept.
+    pub length: u64,
+    pub mime: String,
+    pub title: String,
+    pub notes: String,
+    pub color: u8,
+    pub tls_version: String,
+    pub ip: String,
+    pub started_ms: i64,
+    pub duration_ms: Option<u32>,
+    pub state: State,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Message {
+    pub head: Vec<u8>,
+    pub body: Vec<u8>,
+    /// Whether there was more of the body than is kept.
+    pub cut: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StoreError {
+    InUse,
+    NotAProject,
+    NewerVersion(u32),
+    Io(String),
+}
+
+impl fmt::Display for StoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            StoreError::InUse => write!(f, "The project is open in another window"),
+            StoreError::NotAProject => write!(f, "This file is not a SemiProxy project"),
+            StoreError::NewerVersion(_) => write!(f, "The project was made by a newer version of SemiProxy"),
+            StoreError::Io(reason) => write!(f, "{reason}"),
+        }
+    }
+}
+
+impl std::error::Error for StoreError {}
+
+impl From<std::io::Error> for StoreError {
+    fn from(error: std::io::Error) -> StoreError {
+        StoreError::Io(error.to_string())
+    }
+}
+
+impl From<rusqlite::Error> for StoreError {
+    fn from(error: rusqlite::Error) -> StoreError {
+        StoreError::Io(error.to_string())
+    }
+}
+
+pub enum Change {
+    /// These rows are new or different, and can be read.
+    Rows(Vec<u64>),
+    /// Something could not be written. Told once.
+    Problem(String),
+}
+
+type Observer = Arc<dyn Fn(Change) + Send + Sync>;
+
+pub struct Store {
+    shared: Arc<Shared>,
+    jobs: mpsc::Sender<(Job, Option<OwnedSemaphorePermit>)>,
+    waiting: Arc<Semaphore>,
+    next: AtomicU64,
+    /// Gives its connection back at the end.
+    writer: Option<JoinHandle<Connection>>,
+}
+
+struct Shared {
+    place: Mutex<Place>,
+    body_limit: AtomicU64,
+    problem: Mutex<Option<String>>,
+    observer: Mutex<Option<Observer>>,
+}
+
+/// Where the project is now. It moves with "Save as".
+struct Place {
+    path: PathBuf,
+    temporary: bool,
+    reader: Connection,
+    lock: Lock,
+}
+
+enum Job {
+    Begin(u64, Start),
+    ResponseHead(u64, Vec<u8>),
+    Body(u64, Side, Vec<u8>),
+    Finish(u64, Finish),
+    Annotate(u64, String, u8),
+    Setting(String, String),
+    SaveAs(PathBuf, mpsc::Sender<Result<(), StoreError>>),
+    Flush(oneshot::Sender<()>),
+    Close,
+}
+
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Store {
+    /// A project that is gone once it is closed, unless it is saved.
+    pub fn create_temp(folder: &Path) -> Result<Store, StoreError> {
+        std::fs::create_dir_all(folder)?;
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_nanos());
+        let path = folder.join(format!("temporary-{now}-{}.semi", std::process::id()));
+        let lock = Lock::take(&path)?;
+        let connection = connect(&path, true)?;
+        connection.execute_batch(SCHEMA)?;
+        mark(&connection)?;
+        Store::start(path, lock, connection, true)
+    }
+
+    pub fn open(path: &Path) -> Result<Store, StoreError> {
+        Store::open_as(path, false)
+    }
+
+    /// Opens what `leftovers` has found. It is still gone after closing, unless it is saved.
+    pub fn recover(path: &Path) -> Result<Store, StoreError> {
+        Store::open_as(path, true)
+    }
+
+    fn open_as(path: &Path, temporary: bool) -> Result<Store, StoreError> {
+        check_header(path)?;
+        let lock = Lock::take(path)?;
+        let connection = connect(path, false)?;
+        // Nobody is working on these any more.
+        connection.execute(
+            "UPDATE exchange SET state = ?1, error = 'SemiProxy was closed before the end' WHERE state = ?2",
+            params![State::Aborted as u8, State::Running as u8],
+        )?;
+        Store::start(path.to_owned(), lock, connection, temporary)
+    }
+
+    fn start(path: PathBuf, lock: Lock, connection: Connection, temporary: bool) -> Result<Store, StoreError> {
+        let last: i64 = connection.query_row("SELECT coalesce(max(id), 0) FROM exchange", [], |row| row.get(0))?;
+        let reader = connect_reader(&path)?;
+        let shared = Arc::new(Shared {
+            place: Mutex::new(Place { path, temporary, reader, lock }),
+            body_limit: AtomicU64::new(DEFAULT_BODY_LIMIT),
+            problem: Mutex::default(),
+            observer: Mutex::default(),
+        });
+        let (jobs, queue) = mpsc::channel();
+        let mut writer = Writer { shared: shared.clone(), connection, live: HashMap::new(), changed: BTreeSet::new() };
+        let writer = std::thread::Builder::new().name("store".into()).spawn(move || {
+            writer.run(&queue);
+            writer.connection
+        })?;
+        Ok(Store {
+            shared,
+            jobs,
+            waiting: Arc::new(Semaphore::new(MAX_WAITING as usize)),
+            next: AtomicU64::new(last.cast_unsigned() + 1),
+            writer: Some(writer),
+        })
+    }
+
+    /// Temporary projects in this folder that nobody has open: what a crash has left.
+    pub fn leftovers(folder: &Path) -> Vec<PathBuf> {
+        let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
+        let mut found: Vec<_> = entries
+            .map(|entry| entry.path())
+            .filter(|path| {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                name.starts_with("temporary-") && name.ends_with(".semi") && check_header(path).is_ok() && Lock::take(path).is_ok()
+            })
+            .collect();
+        found.sort();
+        found
+    }
+
+    pub fn path(&self) -> PathBuf {
+        locked(&self.shared.place).path.clone()
+    }
+
+    pub fn is_temporary(&self) -> bool {
+        locked(&self.shared.place).temporary
+    }
+
+    /// Called from another thread after every change. There is one observer at most.
+    pub fn observe(&self, observer: impl Fn(Change) + Send + Sync + 'static) {
+        *locked(&self.shared.observer) = Some(Arc::new(observer));
+    }
+
+    /// Copies the project and goes on with the copy. A file that is there already is replaced.
+    pub fn save_as(&self, path: &Path) -> Result<(), StoreError> {
+        let (answer, result) = mpsc::channel();
+        self.send(Job::SaveAs(path.to_owned(), answer), None);
+        result.recv().unwrap_or_else(|_| Err(StoreError::Io("The project is closed".into())))
+    }
+
+    pub async fn begin(&self, start: Start) -> u64 {
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        self.queue(start.head.len(), Job::Begin(id, start)).await;
+        id
+    }
+
+    pub async fn response_head(&self, id: u64, head: Vec<u8>) {
+        self.queue(head.len(), Job::ResponseHead(id, head)).await;
+    }
+
+    pub async fn body(&self, id: u64, side: Side, part: Vec<u8>) {
+        self.queue(part.len(), Job::Body(id, side, part)).await;
+    }
+
+    pub async fn finish(&self, id: u64, finish: Finish) {
+        self.queue(0, Job::Finish(id, finish)).await;
+    }
+
+    pub fn annotate(&self, id: u64, notes: &str, color: u8) {
+        self.send(Job::Annotate(id, notes.to_owned(), color), None);
+    }
+
+    pub fn set_setting(&self, key: &str, value: &str) {
+        self.send(Job::Setting(key.to_owned(), value.to_owned()), None);
+    }
+
+    /// Returns once everything before it is written.
+    pub async fn flush(&self) {
+        let (done, wait) = oneshot::channel();
+        self.send(Job::Flush(done), None);
+        let _ = wait.await;
+    }
+
+    /// Those of the rows that exist, in the given order.
+    pub fn rows(&self, ids: &[u64]) -> Result<Vec<Row>, StoreError> {
+        let place = locked(&self.shared.place);
+        let mut statement = place.reader.prepare_cached(
+            "SELECT id, host, port, tls, method, target, edited, status, length, mime, title, notes, color, tls_version, ip,
+                    started_ms, duration_ms, state, error FROM exchange WHERE id = ?1",
+        )?;
+        let mut rows = Vec::with_capacity(ids.len());
+        for id in ids {
+            rows.extend(statement.query_row([id.cast_signed()], read_row).optional()?);
+        }
+        Ok(rows)
+    }
+
+    pub fn message(&self, id: u64, side: Side) -> Result<Message, StoreError> {
+        message(&locked(&self.shared.place).reader, id, side)
+    }
+
+    pub fn setting(&self, key: &str) -> Option<String> {
+        let place = locked(&self.shared.place);
+        place.reader.query_row("SELECT value FROM setting WHERE key = ?1", [key], |row| row.get(0)).optional().ok()?
+    }
+
+    /// For bodies from now on.
+    pub fn set_body_limit(&self, bytes: u64) {
+        self.shared.body_limit.store(bytes, Ordering::Relaxed);
+    }
+
+    /// Why not everything could be written, if so.
+    pub fn problem(&self) -> Option<String> {
+        locked(&self.shared.problem).clone()
+    }
+
+    async fn queue(&self, size: usize, job: Job) {
+        let share = u32::try_from(size / 1024 + 1).unwrap_or(MAX_WAITING).min(MAX_WAITING);
+        let permit = self.waiting.clone().acquire_many_owned(share).await.ok();
+        self.send(job, permit);
+    }
+
+    fn send(&self, job: Job, permit: Option<OwnedSemaphorePermit>) {
+        // It only fails when the writer is gone, and that has been told as a problem.
+        let _ = self.jobs.send((job, permit));
+    }
+}
+
+impl Drop for Store {
+    fn drop(&mut self) {
+        self.send(Job::Close, None);
+        let connection = self.writer.take().and_then(|writer| writer.join().ok());
+        let mut place = locked(&self.shared.place);
+        // Only one that may write tidies up as the last, so that a single file remains.
+        if let Ok(nothing) = Connection::open_in_memory() {
+            place.reader = nothing;
+        }
+        drop(connection);
+        if place.temporary {
+            remove_project(&place.path);
+        }
+    }
+}
+
+/// Keeps others from opening the same project. Another process sees that as well, and nothing stays behind after a crash but an
+/// empty file that no longer keeps anybody.
+struct Lock {
+    file: Option<File>,
+    path: PathBuf,
+}
+
+impl Lock {
+    fn take(project: &Path) -> Result<Lock, StoreError> {
+        let path = beside(project, ".lock");
+        let file = File::options().write(true).create(true).truncate(false).open(&path)?;
+        match file.try_lock() {
+            Ok(()) => Ok(Lock { file: Some(file), path }),
+            Err(TryLockError::WouldBlock) => Err(StoreError::InUse),
+            Err(TryLockError::Error(error)) => Err(error.into()),
+        }
+    }
+}
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        // Windows does not remove a file that is open.
+        self.file = None;
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+fn beside(path: &Path, ending: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(ending);
+    name.into()
+}
+
+fn remove_project(path: &Path) {
+    for ending in ["", "-wal", "-shm", "-journal"] {
+        let _ = std::fs::remove_file(beside(path, ending));
+    }
+}
+
+/// Looks at the file itself, because SQLite would already change it by opening it.
+fn check_header(path: &Path) -> Result<(), StoreError> {
+    let mut header = [0; 72];
+    let mut file = File::open(path)?;
+    if let Err(error) = file.read_exact(&mut header) {
+        return Err(if error.kind() == std::io::ErrorKind::UnexpectedEof { StoreError::NotAProject } else { error.into() });
+    }
+    let number = |at: usize| u32::from_be_bytes([header[at], header[at + 1], header[at + 2], header[at + 3]]);
+    if !header.starts_with(b"SQLite format 3\0") || number(68) != APPLICATION_ID {
+        return Err(StoreError::NotAProject);
+    }
+    let version = number(60);
+    if version > VERSION { Err(StoreError::NewerVersion(version)) } else { Ok(()) }
+}
+
+fn connect(path: &Path, create: bool) -> Result<Connection, StoreError> {
+    let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    if create {
+        flags |= OpenFlags::SQLITE_OPEN_CREATE;
+    }
+    let connection = Connection::open_with_flags(path, flags)?;
+    connection.pragma_update(None, "journal_mode", "WAL")?;
+    connection.pragma_update(None, "synchronous", "NORMAL")?;
+    connection.set_prepared_statement_cache_capacity(32);
+    Ok(connection)
+}
+
+pub(crate) fn connect_reader(path: &Path) -> Result<Connection, StoreError> {
+    let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+    connection.busy_timeout(std::time::Duration::from_secs(5))?;
+    Ok(connection)
+}
+
+/// By this the file is recognized as a project.
+fn mark(connection: &Connection) -> Result<(), StoreError> {
+    connection.pragma_update(None, "application_id", APPLICATION_ID)?;
+    connection.pragma_update(None, "user_version", VERSION)?;
+    // Into the file itself, where `check_header` looks.
+    connection.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+    Ok(())
+}
+
+fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
+    Ok(Row {
+        id: row.get::<_, i64>(0)?.cast_unsigned(),
+        host: row.get(1)?,
+        port: row.get(2)?,
+        tls: row.get(3)?,
+        method: row.get(4)?,
+        target: row.get(5)?,
+        edited: row.get(6)?,
+        status: row.get(7)?,
+        length: row.get::<_, i64>(8)?.cast_unsigned(),
+        mime: row.get(9)?,
+        title: row.get(10)?,
+        notes: row.get(11)?,
+        color: row.get(12)?,
+        tls_version: row.get(13)?,
+        ip: row.get(14)?,
+        started_ms: row.get(15)?,
+        duration_ms: row.get(16)?,
+        state: match row.get::<_, u8>(17)? {
+            0 => State::Running,
+            1 => State::Done,
+            2 => State::Aborted,
+            _ => State::Failed,
+        },
+        error: row.get(18)?,
+    })
+}
+
+pub(crate) fn message(connection: &Connection, id: u64, side: Side) -> Result<Message, StoreError> {
+    let id = id.cast_signed();
+    let sql = match side {
+        Side::Request => "SELECT request_head, request_cut FROM exchange WHERE id = ?1",
+        Side::Response => "SELECT response_head, response_cut FROM exchange WHERE id = ?1",
+    };
+    let Some((head, cut)) = connection.prepare_cached(sql)?.query_row([id], |row| Ok((row.get(0)?, row.get(1)?))).optional()? else {
+        return Ok(Message::default());
+    };
+    let mut body = Vec::new();
+    let mut statement = connection.prepare_cached("SELECT data FROM body WHERE exchange = ?1 AND side = ?2 ORDER BY part")?;
+    let mut parts = statement.query(params![id, side as u8])?;
+    while let Some(part) = parts.next()? {
+        body.extend_from_slice(part.get_ref(0)?.as_blob().map_err(rusqlite::Error::from)?);
+    }
+    Ok(Message { head, body, cut })
+}
+
+/// What is known about an exchange that is not finished.
+#[derive(Default)]
+struct Live {
+    sizes: [u64; 2],
+    kept: [u64; 2],
+    parts: [u32; 2],
+    encoding: Option<Vec<u8>>,
+    /// The start of a page, until its title has been looked for.
+    page: Option<Vec<u8>>,
+}
+
+struct Writer {
+    shared: Arc<Shared>,
+    connection: Connection,
+    live: HashMap<u64, Live>,
+    changed: BTreeSet<u64>,
+}
+
+impl Writer {
+    fn run(&mut self, queue: &mpsc::Receiver<(Job, Option<OwnedSemaphorePermit>)>) {
+        while let Ok(first) = queue.recv() {
+            let mut next = Some(first);
+            let mut after = None;
+            let mut result = self.connection.execute_batch("BEGIN").map_err(StoreError::from);
+            // All that has piled up goes into one transaction, which is what makes it fast.
+            for _ in 0..MAX_BATCH {
+                let Some((job, permit)) = next.take().or_else(|| queue.try_recv().ok()) else { break };
+                if matches!(job, Job::SaveAs(..) | Job::Flush(_) | Job::Close) {
+                    after = Some(job);
+                    break;
+                }
+                if let Err(error) = self.write(job) {
+                    result = result.and(Err(error));
+                }
+                drop(permit);
+            }
+            // One that failed takes nothing else with it.
+            let committed = if self.connection.is_autocommit() { Ok(()) } else { self.connection.execute_batch("COMMIT") };
+            if committed.is_err() {
+                let _ = self.connection.execute_batch("ROLLBACK");
+            }
+            if let Err(error) = result.and(committed.map_err(StoreError::from)) {
+                self.report(&error);
+            }
+            let changed = std::mem::take(&mut self.changed);
+            if !changed.is_empty() {
+                self.tell(Change::Rows(changed.into_iter().collect()));
+            }
+            match after {
+                Some(Job::SaveAs(path, answer)) => {
+                    let _ = answer.send(self.save_as(&path));
+                }
+                Some(Job::Flush(done)) => {
+                    let _ = done.send(());
+                }
+                Some(_) => return,
+                None => {}
+            }
+        }
+    }
+
+    fn tell(&self, change: Change) {
+        // Not while it is locked: the observer may ask for something.
+        let observer = locked(&self.shared.observer).clone();
+        if let Some(observer) = observer {
+            observer(change);
+        }
+    }
+
+    fn report(&self, error: &StoreError) {
+        let text = error.to_string();
+        let first = locked(&self.shared.problem).replace(text.clone()).is_none();
+        if first {
+            self.tell(Change::Problem(text));
+        }
+    }
+
+    fn write(&mut self, job: Job) -> Result<(), StoreError> {
+        match job {
+            Job::Begin(id, start) => {
+                self.live.insert(id, Live::default());
+                self.connection
+                    .prepare_cached(
+                        "INSERT INTO exchange(id, host, port, tls, method, target, started_ms, request_head)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    )?
+                    .execute(params![
+                        id.cast_signed(),
+                        start.host,
+                        start.port,
+                        start.tls,
+                        start.method,
+                        start.target,
+                        start.started_ms,
+                        start.head
+                    ])?;
+                self.changed.insert(id);
+            }
+            Job::ResponseHead(id, raw) => {
+                let head = parse_head(&raw).ok().flatten();
+                let status = head.as_ref().and_then(semi_http::Head::status);
+                let kind = head.as_ref().and_then(|head| head.header("Content-Type")).map_or("", kind_of);
+                if let Some(live) = self.live.get_mut(&id) {
+                    live.encoding = head.as_ref().and_then(|head| head.header("Content-Encoding")).map(<[u8]>::to_vec);
+                    live.page = (kind == "HTML").then(Vec::new);
+                }
+                self.connection
+                    .prepare_cached("UPDATE exchange SET response_head = ?2, status = ?3, mime = ?4 WHERE id = ?1")?
+                    .execute(params![id.cast_signed(), raw, status, kind])?;
+                self.changed.insert(id);
+            }
+            Job::Body(id, side, part) => self.write_body(id, side, part)?,
+            Job::Finish(id, finish) => self.write_finish(id, finish)?,
+            Job::Annotate(id, notes, color) => {
+                self.connection.prepare_cached("UPDATE exchange SET notes = ?2, color = ?3 WHERE id = ?1")?.execute(params![
+                    id.cast_signed(),
+                    notes,
+                    color
+                ])?;
+                self.changed.insert(id);
+            }
+            Job::Setting(key, value) => {
+                self.connection
+                    .prepare_cached("INSERT INTO setting(key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = ?2")?
+                    .execute([key, value])?;
+            }
+            Job::SaveAs(..) | Job::Flush(_) | Job::Close => {}
+        }
+        Ok(())
+    }
+
+    fn write_body(&mut self, id: u64, side: Side, mut part: Vec<u8>) -> Result<(), StoreError> {
+        let Some(live) = self.live.get_mut(&id) else { return Ok(()) };
+        let at = side as usize;
+        if let Some(page) = live.page.as_mut().filter(|page| side == Side::Response && page.len() < TITLE_WITHIN) {
+            page.extend_from_slice(&part[..part.len().min(TITLE_WITHIN - page.len())]);
+        }
+        live.sizes[at] += part.len() as u64;
+        let room = self.shared.body_limit.load(Ordering::Relaxed).saturating_sub(live.kept[at]);
+        let cut = part.len() as u64 > room;
+        part.truncate(usize::try_from(room).unwrap_or(usize::MAX));
+        if !part.is_empty() {
+            live.kept[at] += part.len() as u64;
+            live.parts[at] += 1;
+            self.connection.prepare_cached("INSERT INTO body(exchange, side, part, data) VALUES (?1, ?2, ?3, ?4)")?.execute(params![
+                id.cast_signed(),
+                side as u8,
+                live.parts[at],
+                part
+            ])?;
+        }
+        if cut {
+            let sql = match side {
+                Side::Request => "UPDATE exchange SET request_cut = 1 WHERE id = ?1",
+                Side::Response => "UPDATE exchange SET response_cut = 1 WHERE id = ?1",
+            };
+            self.connection.prepare_cached(sql)?.execute([id.cast_signed()])?;
+        }
+        if side == Side::Response {
+            self.connection
+                .prepare_cached("UPDATE exchange SET length = ?2 WHERE id = ?1")?
+                .execute([id.cast_signed(), live.sizes[at].cast_signed()])?;
+            self.changed.insert(id);
+        }
+        Ok(())
+    }
+
+    fn write_finish(&mut self, id: u64, finish: Finish) -> Result<(), StoreError> {
+        let live = self.live.remove(&id).unwrap_or_default();
+        let title = live.page.map_or(String::new(), |page| title_of(&decode_body(live.encoding.as_deref(), &page, 4 * TITLE_WITHIN).bytes));
+        self.connection
+            .prepare_cached(
+                "UPDATE exchange SET state = ?2, error = ?3, ip = ?4, tls_version = ?5, verify_error = ?6, duration_ms = ?7, title = ?8
+                 WHERE id = ?1",
+            )?
+            .execute(params![
+                id.cast_signed(),
+                finish.state as u8,
+                finish.error,
+                finish.ip,
+                finish.tls_version,
+                finish.verify_error,
+                finish.duration_ms,
+                title
+            ])?;
+        self.changed.insert(id);
+        Ok(())
+    }
+
+    fn save_as(&mut self, path: &Path) -> Result<(), StoreError> {
+        if locked(&self.shared.place).path == path {
+            return Ok(());
+        }
+        let lock = Lock::take(path)?;
+        let unfinished = beside(path, ".new");
+        remove_project(&unfinished);
+        let copied = self.copy_to(&unfinished, path);
+        if copied.is_err() {
+            remove_project(&unfinished);
+        }
+        copied?;
+        let connection = connect(path, false)?;
+        let reader = connect_reader(path)?;
+
+        let old_connection = std::mem::replace(&mut self.connection, connection);
+        let old = std::mem::replace(&mut *locked(&self.shared.place), Place { path: path.to_owned(), temporary: false, reader, lock });
+        let Place { path, temporary, reader, lock } = old;
+        drop(reader);
+        drop(old_connection); // As in `Store::drop`.
+        if temporary {
+            remove_project(&path);
+        }
+        drop(lock);
+        Ok(())
+    }
+
+    fn copy_to(&self, unfinished: &Path, path: &Path) -> Result<(), StoreError> {
+        let name = unfinished.to_str().ok_or_else(|| StoreError::Io("The name of the file is not valid Unicode".into()))?;
+        self.connection.execute("VACUUM INTO ?1", [name])?;
+        File::options().write(true).open(unfinished)?.sync_all()?;
+        remove_project(path);
+        std::fs::rename(unfinished, path)?;
+        Ok(())
+    }
+}
+
+/// The kind of a body in a word, as people look for it.
+pub fn kind_of(content_type: &[u8]) -> &'static str {
+    let name = content_type.split(|&b| b == b';').next().unwrap_or_default().trim_ascii().to_ascii_lowercase();
+    let name = str::from_utf8(&name).unwrap_or_default();
+    match name {
+        "" => "",
+        "text/html" | "application/xhtml+xml" => "HTML",
+        "text/css" => "CSS",
+        "image/svg+xml" => "SVG",
+        "image/png" => "PNG",
+        "image/jpeg" => "JPEG",
+        "image/gif" => "GIF",
+        "image/webp" => "WebP",
+        _ if name.ends_with("javascript") || name.ends_with("ecmascript") => "script",
+        _ if name.ends_with("json") => "JSON",
+        _ if name.ends_with("xml") => "XML",
+        _ if name.starts_with("image/") => "image",
+        _ if name.starts_with("font/") || name.contains("font") => "font",
+        _ if name.starts_with("video/") => "video",
+        _ if name.starts_with("audio/") => "audio",
+        _ if name.starts_with("text/") => "text",
+        _ => "binary",
+    }
+}
+
+fn title_of(page: &[u8]) -> String {
+    let lower = page.to_ascii_lowercase();
+    let find = |from: usize, what: &[u8]| lower[from..].windows(what.len()).position(|part| part == what).map(|at| from + at);
+    let text = find(0, b"<title").and_then(|tag| find(tag, b">")).and_then(|start| Some(&page[start + 1..find(start, b"</title")?]));
+    let text = String::from_utf8_lossy(text.unwrap_or_default());
+    let words: Vec<_> = text.split_whitespace().collect();
+    let mut title = words.join(" ");
+    for (name, sign) in [("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&#39;", "'"), ("&amp;", "&")] {
+        title = title.replace(name, sign);
+    }
+    title.chars().take(300).collect()
+}
