@@ -56,6 +56,7 @@ static HistoryRow historyRow(const semi::RowItem &item)
     row.durationMs = item.duration_ms;
     row.state = HistoryRow::State(item.state);
     row.error = text(item.error);
+    row.verifyError = text(item.verify_error);
     return row;
 }
 
@@ -115,6 +116,9 @@ void CoreClient::fetch()
             break;
         case semi::EventKind::StoreProblem:
             emit storeProblem(text(item.text));
+            break;
+        case semi::EventKind::StoreSolved:
+            emit storeSolved();
             break;
         case semi::EventKind::FilterFailed:
             emit filterFailed(text(item.text));

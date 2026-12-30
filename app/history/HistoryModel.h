@@ -24,6 +24,8 @@ public:
     void sort(int column, Qt::SortOrder order) override;
 
     HistoryRow row(int row) const;
+    // Text as it is, although tooltips can be pages.
+    static QString plainToolTip(const QString &text);
     // The text, whatever order there is, and the kinds. The order stays.
     void setFilter(const HistoryFilter &filter);
     const HistoryFilter &filter() const { return m_filter; }

@@ -5,6 +5,7 @@
 #include "SettingsDialog.h"
 #include "Tokens.h"
 
+#include <QFileDialog>
 #include <QLabel>
 #include <QMenuBar>
 #include <QMessageBox>
@@ -165,6 +166,42 @@ private slots:
         QVERIFY(m_window->banners()->texts().join(u' ').contains(u"disk full"_s));
         QVERIFY(m_window->banners()->texts().join(u' ').contains(u"not being saved"_s));
         QVERIFY(!m_window->banners()->buttons().contains(u"Dismiss"_s));
+    }
+
+    void aDiskThatWorksAgainIsTold()
+    {
+        emit m_core->storeProblem(u"disk full"_s);
+        emit m_core->storeSolved();
+        QCOMPARE(m_window->banners()->texts().size(), 1);
+        QVERIFY(m_window->banners()->texts().first().contains(u"saved again"_s));
+        QVERIFY(m_window->banners()->buttons().contains(u"Dismiss"_s));
+    }
+
+    void deletingLeftoversAsks()
+    {
+        fill(5);
+        const QString path = m_folder->filePath(u"temporary/temporary-1-1.semi"_s);
+        m_core->saveAs(path);
+        QTRY_VERIFY(!m_core->isTemporary());
+        open();
+        answer(u"Cancel"_s);
+        m_window->banners()->press(u"Delete"_s);
+        QCOMPARE(m_asked.size(), 1);
+        QVERIFY(QFile::exists(path));
+        QVERIFY(!m_window->banners()->texts().isEmpty());
+        answer(u"Delete"_s);
+        m_window->banners()->press(u"Delete"_s);
+        QTRY_VERIFY(!QFile::exists(path));
+        QVERIFY(m_window->banners()->texts().isEmpty());
+    }
+
+    // The dialog has to know the whole name, or it cannot ask before a file is replaced.
+    void theSaveDialogAddsTheSuffixItself()
+    {
+        const std::unique_ptr<QFileDialog> dialog(m_window->makeFileDialog(true));
+        QCOMPARE(dialog->defaultSuffix(), u"semi"_s);
+        QCOMPARE(dialog->acceptMode(), QFileDialog::AcceptSave);
+        QVERIFY(!dialog->testOption(QFileDialog::DontConfirmOverwrite));
     }
 
     void aMissingBrowserIsTold()

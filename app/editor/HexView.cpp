@@ -19,11 +19,12 @@ HexView::HexView(QWidget *parent) : QAbstractScrollArea(parent)
     });
 }
 
-void HexView::setBytes(const QByteArray &bytes)
+void HexView::setBytes(const QByteArray &bytes, bool keepPlace)
 {
     m_bytes = bytes;
     fitScrollBars();
-    verticalScrollBar()->setValue(0);
+    if (!keepPlace)
+        verticalScrollBar()->setValue(0);
     viewport()->update();
 }
 

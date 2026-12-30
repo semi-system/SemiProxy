@@ -9,6 +9,7 @@
 class BannerBar;
 class CoreClient;
 class HistoryPage;
+class QFileDialog;
 class QLabel;
 class QMenu;
 class QTabWidget;
@@ -37,6 +38,7 @@ public:
     Tab currentTab() const;
     QStringList tabTexts() const;
     BannerBar *banners() const { return m_banners; }
+    QFileDialog *makeFileDialog(bool save);
     void setFilePicker(const FilePicker &picker) { m_pickFile = picker; }
 
 protected:
@@ -50,6 +52,7 @@ private:
     void showProject();
     void showListeners();
     void offerLeftovers();
+    void deleteLeftovers();
 
     void newProject();
     void openProject();

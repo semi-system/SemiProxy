@@ -78,7 +78,8 @@ pub async fn fill(store: &Store, rows: usize) {
             error: None,
             ip: "192.0.2.10".into(),
             tls_version: "TLSv1.3".into(),
-            verify_error: None,
+            // One that people have to notice.
+            verify_error: (host == "metrics.example.test").then(|| "certificate has expired".into()),
             duration_ms,
         };
         store.finish(id, finish).await;

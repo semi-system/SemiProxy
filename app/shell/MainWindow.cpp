@@ -20,6 +20,7 @@
 #include <QTabWidget>
 #include <QVBoxLayout>
 
+#include <memory>
 #include <utility>
 
 using namespace Qt::StringLiterals;
@@ -39,15 +40,10 @@ MainWindow::MainWindow(CoreClient *core, QWidget *parent)
     setWindowTitle(QApplication::applicationName());
     resize(1440, 860);
     m_pickFile = [this](bool save) {
-        const QString folder = m_settings.recentProjects.isEmpty() ? QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation)
-                                                                   : QFileInfo(m_settings.recentProjects.first()).path();
-        const QString kind = tr("SemiProxy project (*.semi)");
-        QString path = save ? QFileDialog::getSaveFileName(this, tr("Save project as"), folder + u"/project.semi"_s, kind)
-                            : QFileDialog::getOpenFileName(this, tr("Open project"), folder, kind);
-        if (save && !path.isEmpty() && QFileInfo(path).suffix().isEmpty())
-            path += u".semi"_s;
-        return path;
+        const std::unique_ptr<QFileDialog> dialog(makeFileDialog(save));
+        return dialog->exec() == QDialog::Accepted ? dialog->selectedFiles().value(0) : QString();
     };
+    m_project->setTextFormat(Qt::PlainText);
 
     m_proxyTabs->setDocumentMode(true);
     for (const QString &name : {tr("Intercept"), tr("HTTP history"), tr("WebSockets history"), tr("Match and replace")})
@@ -84,6 +80,20 @@ MainWindow::MainWindow(CoreClient *core, QWidget *parent)
         showProject();
 }
 
+QFileDialog *MainWindow::makeFileDialog(bool save)
+{
+    const QString folder = m_settings.recentProjects.isEmpty() ? QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation)
+                                                               : QFileInfo(m_settings.recentProjects.first()).path();
+    auto *dialog = new QFileDialog(this, save ? tr("Save project as") : tr("Open project"), folder, tr("SemiProxy project (*.semi)"));
+    dialog->setAcceptMode(save ? QFileDialog::AcceptSave : QFileDialog::AcceptOpen);
+    dialog->setFileMode(save ? QFileDialog::AnyFile : QFileDialog::ExistingFile);
+    // It has to know the whole name: otherwise it could not ask before a file is replaced.
+    dialog->setDefaultSuffix(u"semi"_s);
+    if (save)
+        dialog->selectFile(u"project.semi"_s);
+    return dialog;
+}
+
 void MainWindow::connectCore()
 {
     m_history = new HistoryPage(m_core);
@@ -92,6 +102,9 @@ void MainWindow::connectCore()
     connect(m_core, &CoreClient::listening, this, &MainWindow::showListeners);
     connect(m_core, &CoreClient::storeProblem, this, [this](const QString &text) {
         m_banners->show(u"store"_s, tr("New requests are not being saved to the project: %1").arg(text), {}, false);
+    });
+    connect(m_core, &CoreClient::storeSolved, this, [this] {
+        m_banners->show(u"store"_s, tr("Requests are being saved again. Some of those before are missing in the project."), {});
     });
     connect(m_core, &CoreClient::projectOpened, this, [this](quint64 request, const QString &path, bool temporary) {
         m_banners->remove(u"project"_s);
@@ -194,7 +207,18 @@ void MainWindow::offerLeftovers()
                                           : tr("SemiProxy ended unexpectedly, and %1 projects were not saved. Recover opens the newest.").arg(left.size());
     m_banners->show(u"leftovers"_s, text,
                     {{tr("Recover"), [this, path = left.last()] { leaveProject([this, path] { m_core->recover(path); }); }},
-                     {tr("Delete"), [this] { m_core->discardLeftovers(); }}});
+                     {tr("Delete"), [this] { deleteLeftovers(); }}});
+}
+
+void MainWindow::deleteLeftovers()
+{
+    QMessageBox box(QMessageBox::Warning, QApplication::applicationName(), tr("Delete what was not saved?"), QMessageBox::Cancel, this);
+    box.setInformativeText(tr("The requests in it cannot be brought back."));
+    box.addButton(tr("Delete"), QMessageBox::DestructiveRole);
+    if (box.exec() == QMessageBox::Cancel)
+        offerLeftovers();
+    else
+        m_core->discardLeftovers();
 }
 
 void MainWindow::leaveProject(const std::function<void()> &then)

@@ -25,6 +25,7 @@
 #include <QTimer>
 #include <QVBoxLayout>
 
+#include <tuple>
 #include <utility>
 
 using namespace Qt::StringLiterals;
@@ -34,6 +35,9 @@ class HistoryTable : public QTableView
 public:
     using QTableView::updateGeometries;
 };
+
+// From here on a response that is still arriving is not shown again until it is complete.
+static const quint64 LARGE = 5 << 20;
 
 // The chosen row keeps the colours of its text.
 class RowDelegate : public QStyledItemDelegate
@@ -127,18 +131,36 @@ HistoryPage::HistoryPage(CoreClient *core, QWidget *parent)
 
     m_reload->setSingleShot(true);
     m_reload->setInterval(300);
-    connect(m_reload, &QTimer::timeout, this, &HistoryPage::loadMessages);
+    connect(m_reload, &QTimer::timeout, this, [this] { loadMessages(true); });
     connect(core, &CoreClient::rowChanged, this, [this](quint64 id) {
-        // While a response is still arriving there is no need to follow every piece of it.
-        if (id == m_id && !m_reload->isActive())
+        if (id != m_id)
+            return;
+        const HistoryRow now = m_model->row(int(m_core->position(id)));
+        const auto parts = [](const HistoryRow &row) { return std::tie(row.state, row.status, row.length, row.edited); };
+        if (now.id != id || parts(now) == parts(m_shown))
+            return; // Notes, for example, are not part of a message.
+        // While a response is still arriving there is no need to follow every piece of it, and none at all of a large one.
+        if (now.state == HistoryRow::Running && m_shown.length > LARGE)
+            return;
+        if (m_loading > 0)
+            m_again = true;
+        else if (!m_reload->isActive())
             m_reload->start();
     });
     connect(core, &CoreClient::messageReady, this, [this](quint64 request, bool, const MessageView &message) {
         // Only the last ones that were asked for: the user may have gone on already.
+        const auto which = m_sameRow ? MessagePane::SameMessage : MessagePane::AnotherMessage;
         if (request == m_requestLoad)
-            m_request->setMessage(message);
+            m_request->setMessage(message, which);
         else if (request == m_responseLoad)
-            m_response->setMessage(message);
+            m_response->setMessage(message, which);
+        else
+            return;
+        loaded();
+    });
+    connect(core, &CoreClient::failed, this, [this](quint64 request) {
+        if (request == m_requestLoad || request == m_responseLoad)
+            loaded();
     });
     connect(core, &CoreClient::filterFailed, this, [this](const QString &text) {
         m_problem->setText(text);
@@ -196,6 +218,7 @@ void HistoryPage::makeBar()
     }
     auto *browser = new QPushButton(tr("Open browser"));
     connect(browser, &QPushButton::clicked, this, &HistoryPage::browserWanted);
+    m_problem->setTextFormat(Qt::PlainText);
     const auto recolor = [this] {
         QPalette dim, wrong;
         dim.setColor(QPalette::WindowText, tokens().dim);
@@ -356,11 +379,21 @@ void HistoryPage::choose(const QModelIndex &index)
     loadMessages();
 }
 
-void HistoryPage::loadMessages()
+void HistoryPage::loaded()
+{
+    if (--m_loading == 0 && std::exchange(m_again, false))
+        m_reload->start();
+}
+
+void HistoryPage::loadMessages(bool again)
 {
     m_reload->stop();
     if (!m_id)
         return;
+    m_sameRow = again;
+    m_again = false;
+    m_loading = 2;
+    m_shown = m_model->row(int(m_core->position(m_id)));
     m_requestLoad = m_core->loadMessage(m_id, false);
     m_responseLoad = m_core->loadMessage(m_id, true);
 }

@@ -5,6 +5,7 @@
 
 #include <QElapsedTimer>
 #include <QInputMethodEvent>
+#include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
 #include <QtTest>
@@ -117,6 +118,46 @@ private slots:
         editor.grab();
         QVERIFY2(timer.elapsed() < 1000, qPrintable(u"%1 ms"_s.arg(timer.elapsed())));
         QCOMPARE(editor.bytes(), bytes);
+    }
+
+    // A response that is still arriving is shown again and again, while somebody reads it.
+    void moreOfTheSameKeepsThePlace_data()
+    {
+        QTest::addColumn<QByteArray>("before");
+        QTest::addColumn<QByteArray>("after");
+        const QByteArray lines = QByteArray("some line\n").repeated(200);
+        QTest::newRow("the same") << lines << lines;
+        QTest::newRow("longer") << lines << lines + lines;
+        QTest::newRow("another end") << lines + "}" << lines + lines + "}";
+    }
+
+    void moreOfTheSameKeepsThePlace()
+    {
+        QFETCH(QByteArray, before);
+        QFETCH(QByteArray, after);
+        MessagePane pane(u"Response"_s);
+        pane.resize(500, 300);
+        pane.show();
+        pane.setMessage({"HTTP/1.1 200 OK\r\n\r\n", before, before, {}});
+        MessageEditor *editor = pane.editor();
+        editor->send(SCI_SETFIRSTVISIBLELINE, 50);
+        editor->send(SCI_SETSEL, 600, 610);
+        editor->send(SCI_SETFIRSTVISIBLELINE, 50);
+        pane.setMessage({"HTTP/1.1 200 OK\r\n\r\n", after, after, {}}, MessagePane::SameMessage);
+        QCOMPARE(editor->bytes(), "HTTP/1.1 200 OK\r\n\r\n" + after);
+        QCOMPARE(editor->send(SCI_GETFIRSTVISIBLELINE), 50);
+        QCOMPARE(editor->selectionStart(), 600);
+        // Another message is read from its start.
+        pane.setMessage({"HTTP/1.1 200 OK\r\n\r\n", after, after, {}});
+        QCOMPARE(editor->send(SCI_GETFIRSTVISIBLELINE), 0);
+    }
+
+    // Text from a server could otherwise be a page that loads files.
+    void notesAreNoPages()
+    {
+        MessagePane pane(u"Response"_s);
+        for (const QLabel *label : pane.findChildren<QLabel *>())
+            QCOMPARE(label->textFormat(), Qt::PlainText);
     }
 
     void hexShowsOffsetsAndText()

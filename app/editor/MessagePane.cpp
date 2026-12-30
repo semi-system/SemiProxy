@@ -25,6 +25,8 @@ MessagePane::MessagePane(const QString &title, QWidget *parent)
     header->setContentsMargins(12, 5, 8, 5);
     header->setSpacing(2);
     auto *name = new QLabel(title);
+    name->setTextFormat(Qt::PlainText);
+    m_note->setTextFormat(Qt::PlainText); // A server has a say in it.
     QFont bold = t.ui;
     bold.setWeight(QFont::DemiBold);
     name->setFont(bold);
@@ -89,11 +91,11 @@ MessagePane::MessagePane(const QString &title, QWidget *parent)
     });
 }
 
-void MessagePane::setMessage(const MessageView &message)
+void MessagePane::setMessage(const MessageView &message, Which which)
 {
     m_message = message;
     m_note->setText(message.note);
-    refresh();
+    refresh(which == SameMessage);
 }
 
 void MessagePane::clear()
@@ -113,13 +115,13 @@ QString MessagePane::noteText() const
     return m_note->text();
 }
 
-void MessagePane::refresh()
+void MessagePane::refresh(bool keepPlace)
 {
     if (m_view == Hex) {
-        m_hex->setBytes(m_message.head + m_message.body);
+        m_hex->setBytes(m_message.head + m_message.body, keepPlace);
         m_stack->setCurrentWidget(m_hex);
     } else {
-        m_editor->setBytes(m_message.head + (m_view == Pretty ? m_message.pretty : m_message.body));
+        m_editor->setBytes(m_message.head + (m_view == Pretty ? m_message.pretty : m_message.body), keepPlace);
         m_stack->setCurrentWidget(m_editor);
     }
 }

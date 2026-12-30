@@ -23,6 +23,7 @@ struct HistoryRow
     qint64 durationMs = -1; // -1 while it is running
     State state = Running;
     QString error;
+    QString verifyError; // why the certificate of the server is not trusted, or empty
 };
 
 struct MessageView

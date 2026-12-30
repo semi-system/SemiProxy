@@ -21,14 +21,16 @@ public:
 
     explicit MessagePane(const QString &title, QWidget *parent = nullptr);
 
-    void setMessage(const MessageView &message);
+    // The same one, maybe with more of it, stays where it is being read.
+    enum Which { AnotherMessage, SameMessage };
+    void setMessage(const MessageView &message, Which which = AnotherMessage);
     void clear();
     void setView(View view);
     QString noteText() const;
     MessageEditor *editor() const { return m_editor; }
 
 private:
-    void refresh();
+    void refresh(bool keepPlace = false);
     void search(bool forward);
 
     MessageView m_message;

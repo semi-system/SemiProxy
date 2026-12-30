@@ -51,7 +51,8 @@ private:
     void rememberView();
     void restoreView();
     void choose(const QModelIndex &index);
-    void loadMessages();
+    void loadMessages(bool again = false);
+    void loaded();
     void openMenu(const QPoint &place);
     void editNotes();
 
@@ -73,4 +74,8 @@ private:
     bool m_atEnd = false;
     bool m_newOrder = false; // the user has asked for other rows or another order
     quint64 m_requestLoad = 0, m_responseLoad = 0;
+    HistoryRow m_shown;       // the row as it was when its messages were loaded
+    int m_loading = 0;        // how many of them are on their way
+    bool m_again = false;     // it has changed meanwhile
+    bool m_sameRow = false;   // they belong to the row that was shown before
 };

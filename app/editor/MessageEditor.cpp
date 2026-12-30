@@ -85,8 +85,16 @@ void MessageEditor::fitMargin()
         send(SCI_SETMARGINWIDTHN, 0, width);
 }
 
-void MessageEditor::setBytes(const QByteArray &bytes)
+void MessageEditor::setBytes(const QByteArray &bytes, bool keepPlace)
 {
+    const QByteArrayView shown = view(0, send(SCI_GETLENGTH));
+    if (keepPlace && shown == bytes)
+        return;
+    const sptr_t line = send(SCI_GETFIRSTVISIBLELINE), anchor = send(SCI_GETANCHOR), caret = send(SCI_GETCURRENTPOS);
+    // What is there already need not be laid out again.
+    const bool grown = keepPlace && !shown.isEmpty() && bytes.startsWith(shown);
+    const qsizetype from = grown ? shown.size() : 0;
+
     qsizetype longest = 0;
     for (qsizetype from = 0; from < bytes.size();) {
         const qsizetype end = bytes.indexOf('\n', from);
@@ -98,14 +106,21 @@ void MessageEditor::setBytes(const QByteArray &bytes)
     const bool readOnly = send(SCI_GETREADONLY);
     send(SCI_SETREADONLY, 0);
     send(SCI_SETUNDOCOLLECTION, 0);
-    send(SCI_CLEARALL);
+    if (!grown)
+        send(SCI_CLEARALL);
     send(SCI_SETWRAPMODE, longest > LONG_LINE ? SC_WRAP_NONE : SC_WRAP_WORD);
     send(SCI_ALLOCATE, uptr_t(bytes.size()));
-    send(SCI_ADDTEXT, uptr_t(bytes.size()), sptr_t(bytes.constData()));
+    send(SCI_APPENDTEXT, uptr_t(bytes.size() - from), sptr_t(bytes.constData() + from));
     send(SCI_SETUNDOCOLLECTION, 1);
     send(SCI_EMPTYUNDOBUFFER);
     send(SCI_SETREADONLY, readOnly);
-    send(SCI_GOTOPOS, 0);
+    if (keepPlace) {
+        send(SCI_SETANCHOR, uptr_t(anchor));
+        send(SCI_SETCURRENTPOS, uptr_t(caret));
+        send(SCI_SETFIRSTVISIBLELINE, uptr_t(line));
+    } else {
+        send(SCI_GOTOPOS, 0);
+    }
     m_bodyStart = -1;
 
     const Tokens &t = tokens();

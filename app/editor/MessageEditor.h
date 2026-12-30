@@ -15,7 +15,8 @@ public:
 
     explicit MessageEditor(QWidget *parent = nullptr);
 
-    void setBytes(const QByteArray &bytes);
+    // With `keepPlace` it is the same message, maybe with more of it, and what is read or chosen stays where it is.
+    void setBytes(const QByteArray &bytes, bool keepPlace = false);
     QByteArray bytes() const;
     void setReadOnly(bool readOnly);
 

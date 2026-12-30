@@ -72,9 +72,12 @@ QVariant HistoryModel::data(const QModelIndex &index, int role) const
             case 5: return t.s5;
             default: return row.state == HistoryRow::Failed ? t.s5 : t.dim;
             }
+        case Tls:
+            if (!row.verifyError.isEmpty())
+                return t.s4;
+            [[fallthrough]];
         case Number:
         case Mime:
-        case Tls:
         case Ip:
             return row.color > 0 ? t.ink : t.dim;
         default:
@@ -84,10 +87,11 @@ QVariant HistoryModel::data(const QModelIndex &index, int role) const
     if (role == Qt::ToolTipRole) {
         switch (index.column()) {
         case Number: return tr("Started %1").arg(QLocale().toString(QDateTime::fromMSecsSinceEpoch(row.startedMs), QLocale::ShortFormat));
-        case Url: return row.url;
-        case Title: return row.title;
-        case Notes: return row.notes;
-        case Status: return row.error;
+        case Url: return plainToolTip(row.url);
+        case Title: return plainToolTip(row.title);
+        case Notes: return plainToolTip(row.notes);
+        case Status: return plainToolTip(row.error);
+        case Tls: return row.verifyError.isEmpty() ? QString() : plainToolTip(tr("A browser would not trust this certificate: %1").arg(row.verifyError));
         default: return {};
         }
     }
@@ -105,9 +109,14 @@ QVariant HistoryModel::data(const QModelIndex &index, int role) const
     case Notes: return row.notes;
     case Tls: return row.tlsVersion;
     case Ip: return row.ip;
-    case Time: return row.durationMs < 0 ? u"…"_s : tr("%1 ms").arg(row.durationMs);
+    case Time: return row.durationMs >= 0 ? tr("%1 ms").arg(row.durationMs) : row.state == HistoryRow::Running ? u"…"_s : QString();
     default: return {};
     }
+}
+
+QString HistoryModel::plainToolTip(const QString &text)
+{
+    return text.isEmpty() ? QString() : u"<span>"_s + text.left(2000).toHtmlEscaped() + u"</span>"_s;
 }
 
 QVariant HistoryModel::headerData(int section, Qt::Orientation orientation, int role) const

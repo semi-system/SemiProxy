@@ -11,7 +11,7 @@ class HexView : public QAbstractScrollArea
 public:
     explicit HexView(QWidget *parent = nullptr);
 
-    void setBytes(const QByteArray &bytes);
+    void setBytes(const QByteArray &bytes, bool keepPlace = false);
     static QString lineOf(const QByteArray &bytes, qsizetype line);
 
 protected:

@@ -81,6 +81,37 @@ private slots:
         QCOMPARE(model()->index(12, HistoryModel::Status).data(Qt::ForegroundRole).value<QColor>(), tokens().s5);
     }
 
+    // A server chooses the title of its page, and this is not a place for pages.
+    void tooltipsAreNoPages()
+    {
+        const QString hostile = u"<img src=\"file://evil.example/x.png\">"_s;
+        const QString shown = HistoryModel::plainToolTip(hostile);
+        QVERIFY(!shown.contains(u"<img"_s) && shown.contains(u"&lt;img"_s));
+        QVERIFY(HistoryModel::plainToolTip({}).isEmpty());
+    }
+
+    void certificatesThatAreNotTrustedAreMarked()
+    {
+        fill(20);
+        const QModelIndex bad = model()->index(15, HistoryModel::Tls), good = model()->index(0, HistoryModel::Tls);
+        QCOMPARE(bad.data(Qt::ForegroundRole).value<QColor>(), tokens().s4);
+        QVERIFY(bad.data(Qt::ToolTipRole).toString().contains(u"expired"_s));
+        QVERIFY(good.data(Qt::ForegroundRole).value<QColor>() != tokens().s4);
+    }
+
+    // Nothing of the message has changed then, and somebody may be reading it.
+    void notesDoNotLoadTheMessagesAgain()
+    {
+        fill(20);
+        table()->selectRow(3);
+        QTRY_VERIFY(shown(u"responsePane"_s).startsWith("HTTP/1.1 200"));
+        QSignalSpy loads(m_core.get(), &CoreClient::messageReady);
+        m_page->annotateCurrent(u"note"_s, 1);
+        QTRY_COMPARE(model()->index(3, HistoryModel::Notes).data().toString(), u"note"_s);
+        QTest::qWait(500);
+        QCOMPARE(loads.count(), 0);
+    }
+
     void thePageIsEmptyAtFirst()
     {
         QVERIFY(m_page->emptyText().contains(u"Open the browser"_s));

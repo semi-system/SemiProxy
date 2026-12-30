@@ -57,6 +57,7 @@ signals:
     void rowChanged(quint64 id);
     void listening(const QList<Listener> &listeners);
     void storeProblem(const QString &text);
+    void storeSolved(); // but what was lost in between is lost
     void filterFailed(const QString &text);
     void messageReady(quint64 request, bool isResponse, const MessageView &message);
     // Another project is there, and all ids mean something else now. It comes before projectOpened.
