@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use semi_http::{Problem, decode_body, parse_head, pretty_body};
 use tokio::runtime::{Handle, Runtime};
 
+use crate::browser::{self, BrowserError};
 use crate::ca::CertAuthority;
 use crate::filter::{Cancel, Column, Filter, FilterError, Sort};
 use crate::proxy::{ListenResult, Proxy, ProxyConfig};
@@ -79,6 +80,8 @@ struct Shared {
     /// Whoever holds it is the only one to start or stop the proxy.
     proxy: tokio::sync::Mutex<Option<Proxy>>,
     config: Mutex<ProxyConfig>,
+    /// Where the proxy listens now.
+    bound: Mutex<Option<SocketAddr>>,
     body_limit: AtomicU64,
     events: Arc<Events>,
     view: Arc<View>,
@@ -112,6 +115,7 @@ impl Engine {
             project: Mutex::new(Project { number: 0, store: store.clone() }),
             proxy: tokio::sync::Mutex::new(None),
             config: Mutex::default(),
+            bound: Mutex::default(),
             body_limit: AtomicU64::new(DEFAULT_BODY_LIMIT),
             events: events.clone(),
             view: view.clone(),
@@ -234,6 +238,22 @@ impl Engine {
         std::fs::write(path, if pem { self.shared.ca.certificate_pem() } else { self.shared.ca.certificate_der() })
     }
 
+    /// By this a browser recognizes our authority.
+    pub fn spki_hash(&self) -> String {
+        self.shared.ca.spki_hash()
+    }
+
+    /// Opens the given browser, or the first that is found. If it is open already, it gets another window.
+    pub fn open_browser(&self, program: Option<&Path>) -> Result<(), BrowserError> {
+        let proxy = locked(&self.shared.bound).ok_or(BrowserError::NotListening)?;
+        let program = match program {
+            Some(program) => program.to_owned(),
+            None => browser::find_browsers().into_iter().next().ok_or(BrowserError::NoneFound)?.path,
+        };
+        let profile = self.shared.folder.join("browser");
+        browser::start(&program, browser::arguments(proxy, &profile, &self.spki_hash()), &profile)
+    }
+
     /// Ends all connections and writes what is left.
     pub fn stop(self) {
         drop(self);
@@ -303,6 +323,7 @@ impl Shared {
         if let Some(old) = proxy.take() {
             old.stop().await;
         }
+        *locked(&self.bound) = None;
         let config = locked(&self.config).clone();
         if config.listen.is_empty() {
             return;
@@ -318,6 +339,7 @@ impl Shared {
         }
         drop(config);
         *proxy = Some(started);
+        *locked(&self.bound) = results.iter().find_map(|result| result.bound.clone().ok());
         self.events.push(Event::Listening(results));
     }
 
