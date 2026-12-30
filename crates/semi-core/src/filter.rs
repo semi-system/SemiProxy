@@ -7,7 +7,7 @@ use regex::bytes::{Regex, RegexBuilder};
 use rusqlite::{Connection, OptionalExtension};
 use semi_http::{decode_body, parse_head};
 
-use crate::store::{Message, Side, Store, StoreError, connect_reader, message, url};
+use crate::store::{Message, Side, Store, StoreError, connect_reader, edited_message, message, url};
 
 /// The classes of status codes, as bits of [`Filter::statuses`].
 pub mod status {
@@ -168,6 +168,9 @@ impl Matcher {
             let encoding = parse_head(&head).ok().flatten().and_then(|head| head.header("Content-Encoding").map(<[u8]>::to_vec));
             let body = if encoding.is_some() { decode_body(encoding.as_deref(), &body, SEARCHED).bytes } else { body };
             missing.retain(|pattern| !pattern.is_match(&head) && !pattern.is_match(&body));
+            if let Some(edited) = edited_message(connection, id, side)? {
+                missing.retain(|pattern| !pattern.is_match(&edited.head) && !pattern.is_match(&edited.body));
+            }
             if missing.is_empty() {
                 return Ok(true);
             }

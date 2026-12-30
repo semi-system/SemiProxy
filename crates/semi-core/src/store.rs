@@ -17,7 +17,7 @@ use semi_http::{Framing, decode_body, parse_head, request_framing};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
 
 const APPLICATION_ID: u32 = 0x536d_5078;
-const VERSION: u32 = 1;
+const VERSION: u32 = MIGRATIONS.len() as u32;
 pub const DEFAULT_BODY_LIMIT: u64 = 100 << 20;
 /// How much may wait to be written, in KiB. The proxy slows down then, and does not fill the memory.
 const MAX_WAITING: u32 = 64 * 1024;
@@ -25,24 +25,47 @@ const MAX_BATCH: usize = 1000;
 /// How far into a page its title is looked for.
 const TITLE_WITHIN: usize = 64 * 1024;
 
-const SCHEMA: &str = "
-CREATE TABLE exchange(
-    id INTEGER PRIMARY KEY, host TEXT NOT NULL, port INTEGER NOT NULL, tls INTEGER NOT NULL, method TEXT NOT NULL,
-    target TEXT NOT NULL, params INTEGER NOT NULL, edited INTEGER NOT NULL DEFAULT 0, status INTEGER, length INTEGER NOT NULL DEFAULT 0,
-    mime TEXT NOT NULL DEFAULT '', title TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '', color INTEGER NOT NULL DEFAULT 0,
-    tls_version TEXT NOT NULL DEFAULT '', ip TEXT NOT NULL DEFAULT '', started_ms INTEGER NOT NULL, duration_ms INTEGER,
-    state INTEGER NOT NULL DEFAULT 0, error TEXT, verify_error TEXT,
-    request_cut INTEGER NOT NULL DEFAULT 0, response_cut INTEGER NOT NULL DEFAULT 0,
-    request_head BLOB NOT NULL, response_head BLOB NOT NULL DEFAULT x'');
-CREATE TABLE body(exchange INTEGER NOT NULL, side INTEGER NOT NULL, part INTEGER NOT NULL, data BLOB NOT NULL);
-CREATE UNIQUE INDEX body_parts ON body(exchange, side, part);
-CREATE TABLE setting(key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
-";
+/// What every version of the file has added to the one before. A new file goes through all of them, so that there is only one way
+/// to a table. Never change one that people have used.
+const MIGRATIONS: [&str; 2] = [
+    "
+    CREATE TABLE exchange(
+        id INTEGER PRIMARY KEY, host TEXT NOT NULL, port INTEGER NOT NULL, tls INTEGER NOT NULL, method TEXT NOT NULL,
+        target TEXT NOT NULL, params INTEGER NOT NULL, edited INTEGER NOT NULL DEFAULT 0, status INTEGER, length INTEGER NOT NULL DEFAULT 0,
+        mime TEXT NOT NULL DEFAULT '', title TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '', color INTEGER NOT NULL DEFAULT 0,
+        tls_version TEXT NOT NULL DEFAULT '', ip TEXT NOT NULL DEFAULT '', started_ms INTEGER NOT NULL, duration_ms INTEGER,
+        state INTEGER NOT NULL DEFAULT 0, error TEXT, verify_error TEXT,
+        request_cut INTEGER NOT NULL DEFAULT 0, response_cut INTEGER NOT NULL DEFAULT 0,
+        request_head BLOB NOT NULL, response_head BLOB NOT NULL DEFAULT x'');
+    CREATE TABLE body(exchange INTEGER NOT NULL, side INTEGER NOT NULL, part INTEGER NOT NULL, data BLOB NOT NULL);
+    CREATE UNIQUE INDEX body_parts ON body(exchange, side, part);
+    CREATE TABLE setting(key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
+",
+    "
+    ALTER TABLE exchange ADD COLUMN request_edited_head BLOB;
+    ALTER TABLE exchange ADD COLUMN response_edited_head BLOB;
+    CREATE TABLE repeater_tab(
+        id INTEGER PRIMARY KEY, place INTEGER NOT NULL, name TEXT NOT NULL, host TEXT NOT NULL, port INTEGER NOT NULL,
+        tls INTEGER NOT NULL, sni TEXT, request BLOB NOT NULL);
+    CREATE TABLE repeater_entry(
+        id INTEGER PRIMARY KEY, tab INTEGER NOT NULL, host TEXT NOT NULL, port INTEGER NOT NULL, tls INTEGER NOT NULL, sni TEXT,
+        request BLOB NOT NULL, head BLOB NOT NULL, body BLOB NOT NULL, cut INTEGER NOT NULL, ip TEXT NOT NULL,
+        tls_version TEXT NOT NULL, total_ms INTEGER NOT NULL, redirects INTEGER NOT NULL, problem TEXT, sent_ms INTEGER NOT NULL);
+    CREATE INDEX repeater_entries ON repeater_entry(tab, id);
+",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Side {
     Request,
     Response,
+}
+
+/// A message as it came, or as it was passed on after somebody or something had changed it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Version {
+    Original,
+    Edited,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -196,6 +219,8 @@ enum Job {
     ResponseHead(u64, Vec<u8>),
     Body(u64, Side, Vec<u8>),
     Finish(u64, Finish),
+    Edited(u64, Side, Vec<u8>, Vec<u8>),
+    Write(Box<dyn FnOnce(&Connection) + Send>),
     Annotate(u64, String, u8),
     Setting(String, String),
     SaveAs(PathBuf, mpsc::Sender<Result<(), StoreError>>),
@@ -215,8 +240,8 @@ impl Store {
         let path = folder.join(format!("temporary-{now}-{}.semi", std::process::id()));
         let lock = Lock::take(&path)?;
         let connection = connect(&path, true)?;
-        connection.execute_batch(SCHEMA)?;
-        mark(&connection)?;
+        connection.pragma_update(None, "application_id", APPLICATION_ID)?;
+        upgrade(&connection)?;
         Store::start(path, lock, connection, true)
     }
 
@@ -233,6 +258,7 @@ impl Store {
         check_header(path)?;
         let lock = Lock::take(path)?;
         let connection = connect(path, false)?;
+        upgrade(&connection)?;
         // Nobody is working on these any more.
         connection.execute(
             "UPDATE exchange SET state = ?1, error = 'SemiProxy was closed before the end' WHERE state = ?2",
@@ -321,6 +347,35 @@ impl Store {
         self.queue(part.len(), Job::Body(id, side, part)).await;
     }
 
+    /// What was passed on in place of the message that had come.
+    pub async fn edited(&self, id: u64, side: Side, head: Vec<u8>, body: Vec<u8>) {
+        self.queue(head.len() + body.len(), Job::Edited(id, side, head, body)).await;
+    }
+
+    /// Writes something of another part of SemiProxy, and waits for it. If it fails, nothing of it is written.
+    pub fn write<T: Send + 'static>(
+        &self,
+        write: impl FnOnce(&Connection) -> Result<T, StoreError> + Send + 'static,
+    ) -> Result<T, StoreError> {
+        let (answer, result) = mpsc::channel();
+        let job = move |connection: &Connection| {
+            let attempt = || {
+                connection.execute_batch("SAVEPOINT part")?;
+                let written = write(connection);
+                connection.execute_batch(if written.is_ok() { "RELEASE part" } else { "ROLLBACK TO part; RELEASE part" })?;
+                written
+            };
+            let _ = answer.send(attempt());
+        };
+        self.send(Job::Write(Box::new(job)), None);
+        result.recv().unwrap_or_else(|_| Err(StoreError::Io("The project is closed".into())))
+    }
+
+    /// Reads something of another part, on a connection of its own.
+    pub fn read<T>(&self, read: impl FnOnce(&Connection) -> Result<T, StoreError>) -> Result<T, StoreError> {
+        read(&connect_reader(&self.path())?)
+    }
+
     pub async fn finish(&self, id: u64, finish: Finish) {
         self.queue(0, Job::Finish(id, finish)).await;
     }
@@ -362,6 +417,15 @@ impl Store {
     pub fn message(&self, id: u64, side: Side) -> Result<Message, StoreError> {
         // For itself, because a large one takes its time and others want to read as well.
         message(&connect_reader(&self.path())?, id, side)
+    }
+
+    /// `None` if it was never changed.
+    pub fn message_of(&self, id: u64, side: Side, version: Version) -> Result<Option<Message>, StoreError> {
+        let connection = connect_reader(&self.path())?;
+        match version {
+            Version::Original => message(&connection, id, side).map(Some),
+            Version::Edited => edited_message(&connection, id, side),
+        }
     }
 
     pub fn setting(&self, key: &str) -> Option<String> {
@@ -479,10 +543,18 @@ pub(crate) fn connect_reader(path: &Path) -> Result<Connection, StoreError> {
     Ok(connection)
 }
 
-/// By this the file is recognized as a project.
-fn mark(connection: &Connection) -> Result<(), StoreError> {
-    connection.pragma_update(None, "application_id", APPLICATION_ID)?;
-    connection.pragma_update(None, "user_version", VERSION)?;
+/// Brings a file to the newest version, all at once or not at all.
+fn upgrade(connection: &Connection) -> Result<(), StoreError> {
+    let version: u32 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    if version >= VERSION {
+        return Ok(());
+    }
+    let steps: String = MIGRATIONS[version as usize..].concat();
+    let result = connection.execute_batch(&format!("BEGIN IMMEDIATE; {steps} PRAGMA user_version = {VERSION}; COMMIT;"));
+    if result.is_err() {
+        let _ = connection.execute_batch("ROLLBACK");
+    }
+    result?;
     // Into the file itself, where `check_header` looks.
     connection.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
     Ok(())
@@ -527,13 +599,31 @@ pub(crate) fn message(connection: &Connection, id: u64, side: Side) -> Result<Me
     let Some((head, cut)) = connection.prepare_cached(sql)?.query_row([id], |row| Ok((row.get(0)?, row.get(1)?))).optional()? else {
         return Ok(Message::default());
     };
+    Ok(Message { head, body: body_of(connection, id, side as u8)?, cut })
+}
+
+pub(crate) fn edited_message(connection: &Connection, id: u64, side: Side) -> Result<Option<Message>, StoreError> {
+    let id = id.cast_signed();
+    let sql = match side {
+        Side::Request => "SELECT request_edited_head FROM exchange WHERE id = ?1",
+        Side::Response => "SELECT response_edited_head FROM exchange WHERE id = ?1",
+    };
+    let head: Option<Option<Vec<u8>>> = connection.prepare_cached(sql)?.query_row([id], |row| row.get(0)).optional()?;
+    let Some(head) = head.flatten() else { return Ok(None) };
+    Ok(Some(Message { head, body: body_of(connection, id, side as u8 + EDITED)?, cut: false }))
+}
+
+/// Added to the side of a body that was changed.
+const EDITED: u8 = 2;
+
+fn body_of(connection: &Connection, id: i64, side: u8) -> Result<Vec<u8>, StoreError> {
     let mut body = Vec::new();
     let mut statement = connection.prepare_cached("SELECT data FROM body WHERE exchange = ?1 AND side = ?2 ORDER BY part")?;
-    let mut parts = statement.query(params![id, side as u8])?;
+    let mut parts = statement.query(params![id, side])?;
     while let Some(part) = parts.next()? {
         body.extend_from_slice(part.get_ref(0)?.as_blob().map_err(rusqlite::Error::from)?);
     }
-    Ok(Message { head, body, cut })
+    Ok(body)
 }
 
 /// What is known about an exchange that is not finished.
@@ -652,6 +742,18 @@ impl Writer {
             }
             Job::Body(id, side, part) => self.write_body(id, side, part)?,
             Job::Finish(id, finish) => self.write_finish(id, finish)?,
+            Job::Write(write) => write(&self.connection),
+            Job::Edited(id, side, head, body) => {
+                let sql = match side {
+                    Side::Request => "UPDATE exchange SET edited = 1, request_edited_head = ?2 WHERE id = ?1",
+                    Side::Response => "UPDATE exchange SET edited = 1, response_edited_head = ?2 WHERE id = ?1",
+                };
+                self.connection.prepare_cached(sql)?.execute(params![id.cast_signed(), head])?;
+                self.connection
+                    .prepare_cached("INSERT OR REPLACE INTO body(exchange, side, part, data) VALUES (?1, ?2, 1, ?3)")?
+                    .execute(params![id.cast_signed(), side as u8 + EDITED, body])?;
+                self.changed.insert(id);
+            }
             Job::Annotate(id, notes, color) => {
                 self.connection.prepare_cached("UPDATE exchange SET notes = ?2, color = ?3 WHERE id = ?1")?.execute(params![
                     id.cast_signed(),

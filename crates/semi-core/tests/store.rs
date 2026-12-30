@@ -2,7 +2,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use semi_core::store::{Change, Finish, Message, Side, Start, State, Store, StoreError};
+use semi_core::store::{Change, Finish, Message, Side, Start, State, Store, StoreError, Version};
 
 fn start(target: &str) -> Start {
     Start {
@@ -232,6 +232,71 @@ async fn knows_which_requests_have_parameters() {
         assert_eq!(store.rows(&[id]).unwrap()[0].params, expected, "{start:?}");
     }
     assert_eq!(store.count(), 5);
+}
+
+/// Made by the first version of the file, with five rows.
+fn first_version(folder: &Path) -> std::path::PathBuf {
+    let path = folder.join("old.semi");
+    std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/v1.semi"), &path).unwrap();
+    path
+}
+
+#[tokio::test]
+async fn an_older_file_is_upgraded() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = first_version(folder.path());
+    let store = Store::open(&path).unwrap();
+    assert_eq!((store.count(), store.rows(&[4]).unwrap()[0].target.as_str()), (5, "/oauth/token"));
+    assert_eq!(store.message_of(4, Side::Request, Version::Edited).unwrap(), None);
+    let id = exchange(&store, "/").await;
+    store.edited(id, Side::Request, b"x".to_vec(), vec![]).await;
+    drop(store);
+    assert_eq!(Store::open(&path).unwrap().count(), 6);
+}
+
+#[test]
+fn an_upgrade_that_fails_leaves_the_file_as_it_was() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = first_version(folder.path());
+    let connection = rusqlite::Connection::open(&path).unwrap();
+    connection.execute_batch("CREATE TABLE repeater_tab(something)").unwrap();
+    drop(connection);
+    assert!(matches!(Store::open(&path), Err(StoreError::Io(_))));
+    let connection = rusqlite::Connection::open(&path).unwrap();
+    let version: u32 = connection.query_row("PRAGMA user_version", [], |row| row.get(0)).unwrap();
+    let rows: u32 = connection.query_row("SELECT count(*) FROM exchange", [], |row| row.get(0)).unwrap();
+    assert_eq!((version, rows), (1, 5));
+    assert!(connection.prepare("SELECT request_edited_head FROM exchange").is_err());
+}
+
+#[tokio::test]
+async fn both_versions_are_kept() {
+    let folder = tempfile::tempdir().unwrap();
+    let store = Store::create_temp(folder.path()).unwrap();
+    let id = exchange(&store, "/").await;
+    store.edited(id, Side::Request, b"GET /other HTTP/1.1\r\n\r\n".to_vec(), b"new".to_vec()).await;
+    store.flush().await;
+    assert!(store.rows(&[id]).unwrap()[0].edited);
+    let edited = store.message_of(id, Side::Request, Version::Edited).unwrap().unwrap();
+    assert_eq!((edited.head.as_slice(), edited.body.as_slice()), (&b"GET /other HTTP/1.1\r\n\r\n"[..], &b"new"[..]));
+    assert_eq!(store.message(id, Side::Request).unwrap().body, b"a=1");
+    assert_eq!(store.message_of(id, Side::Request, Version::Original).unwrap(), Some(store.message(id, Side::Request).unwrap()));
+    assert_eq!(store.message_of(id, Side::Response, Version::Edited).unwrap(), None);
+}
+
+#[tokio::test]
+async fn others_can_read_and_write_as_well() {
+    let folder = tempfile::tempdir().unwrap();
+    let store = Store::create_temp(folder.path()).unwrap();
+    let id = store.write(|connection| {
+        connection.execute("INSERT INTO setting(key, value) VALUES ('a', 'b')", [])?;
+        Ok(connection.last_insert_rowid())
+    });
+    assert!(id.is_ok());
+    let failed = store.write(|connection| connection.execute("INSERT INTO nowhere VALUES (1)", []).map_err(Into::into));
+    assert!(matches!(failed, Err(StoreError::Io(_))));
+    let value: String = store.read(|connection| Ok(connection.query_row("SELECT value FROM setting", [], |row| row.get(0))?)).unwrap();
+    assert_eq!((value.as_str(), store.problem()), ("b", None));
 }
 
 #[test]
