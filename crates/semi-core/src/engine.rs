@@ -23,7 +23,7 @@ use crate::compare::{Span, Unit, compare};
 use crate::curl::to_curl;
 use crate::filter::{Cancel, Column, Filter, FilterError, Sort};
 use crate::intruder::attack::Kind;
-use crate::intruder::payloads::{PayloadSet, Source};
+use crate::intruder::payloads::PayloadSet;
 use crate::intruder::runner::{self, AttackInfo, Config, Phase, Progress, ResultColumn, ResultRow};
 use crate::intruder::template::auto_mark;
 use crate::proxy::intercept::Interceptor;
@@ -396,8 +396,7 @@ impl Engine {
     /// A tab with the request of a row. What may be worth attacking is marked in it.
     pub fn intruder_from(&self, id: u64, version: Version) -> Result<u64, StoreError> {
         let (target, request) = self.request_of(id, version)?;
-        let nothing = PayloadSet::new(Source::List { items: Vec::new() });
-        self.intruder_add(None, &Config::new(target, auto_mark(&request), Kind::Sniper, vec![nothing]))
+        self.intruder_add(None, &Config::new(target, auto_mark(&request), Kind::Sniper, vec![PayloadSet::usual()]))
     }
 
     /// Without a name it gets the next number.

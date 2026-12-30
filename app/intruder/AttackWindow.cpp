@@ -16,9 +16,11 @@
 #include <QLocale>
 #include <QMenu>
 #include <QMessageBox>
+#include <QPointer>
 #include <QProgressBar>
 #include <QPushButton>
 #include <QScopedValueRollback>
+#include <QShortcut>
 #include <QSplitter>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -110,6 +112,14 @@ AttackWindow::AttackWindow(CoreClient *core, quint64 id, QWidget *parent)
         else if (load == m_responseLoad)
             m_response->setMessage(message);
     });
+    for (MessagePane *pane : {m_request, m_response}) {
+        connect(pane, &MessagePane::menuWanted, this, [this](QMenu *menu) {
+            menu->addAction(tr("Send to Intruder") + u'\t' + tr("Ctrl+I"), this, &AttackWindow::sendToIntruder)->setEnabled(m_number >= 0);
+            menu->addAction(tr("Send to Repeater") + u'\t' + tr("Ctrl+R"), this, &AttackWindow::sendToRepeater)->setEnabled(m_number >= 0);
+        });
+    }
+    connect(new QShortcut(Qt::CTRL | Qt::Key_R, this), &QShortcut::activated, this, &AttackWindow::sendToRepeater);
+    connect(new QShortcut(Qt::CTRL | Qt::Key_I, this), &QShortcut::activated, this, &AttackWindow::sendToIntruder);
     m_table->setFocus();
     showState();
 }
@@ -168,14 +178,23 @@ void AttackWindow::choose(const QModelIndex &index)
     m_responseLoad = m_core->loadResult(m_id, quint64(m_number), true);
 }
 
-void AttackWindow::sendToRepeater()
+Target AttackWindow::target() const
 {
     const QJsonObject target = m_core->attack(m_id).config[u"target"_s].toObject();
-    RepeaterRequest request;
-    request.target = {target[u"host"_s].toString(), quint16(target[u"port"_s].toInt()), target[u"tls"_s].toBool(), target[u"sni"_s].isString(),
-                      target[u"sni"_s].toString()};
-    request.request = m_request->bytes();
-    m_core->addRepeaterTab(request);
+    return {target[u"host"_s].toString(), quint16(target[u"port"_s].toInt()), target[u"tls"_s].toBool(), target[u"sni"_s].isString(),
+            target[u"sni"_s].toString()};
+}
+
+void AttackWindow::sendToRepeater()
+{
+    if (m_number >= 0)
+        m_core->addRepeaterTab({0, {}, target(), m_request->bytes()});
+}
+
+void AttackWindow::sendToIntruder()
+{
+    if (m_number >= 0)
+        m_core->addIntruderTab({}, CoreClient::attackConfig(target(), m_request->bytes()));
 }
 
 void AttackWindow::openMenu(const QPoint &place)
@@ -185,7 +204,8 @@ void AttackWindow::openMenu(const QPoint &place)
         return;
     const AttackResult row = m_model->row(index.row());
     QMenu menu;
-    menu.addAction(tr("Send to Repeater"), this, &AttackWindow::sendToRepeater);
+    menu.addAction(tr("Send to Intruder") + u'\t' + tr("Ctrl+I"), this, &AttackWindow::sendToIntruder);
+    menu.addAction(tr("Send to Repeater") + u'\t' + tr("Ctrl+R"), this, &AttackWindow::sendToRepeater);
     menu.addSeparator();
     menu.addAction(tr("Copy payload"), this, [row] { QGuiApplication::clipboard()->setText(row.payloads.join(u'\n')); })->setEnabled(!row.payloads.isEmpty());
     menu.exec(m_table->viewport()->mapToGlobal(place));
@@ -195,10 +215,14 @@ void AttackWindow::closeEvent(QCloseEvent *event)
 {
     const AttackInfo::Phase phase = m_core->attack(m_id).phase;
     if (phase == AttackInfo::Running || phase == AttackInfo::Paused) {
-        QMessageBox box(QMessageBox::Question, windowTitle(), tr("Stop the attack?"), QMessageBox::Cancel, this);
+        const QPointer<AttackWindow> here(this);
+        QMessageBox box(QMessageBox::Question, windowTitle(), tr("Stop the attack?"), QMessageBox::Cancel);
+        connect(m_core, &CoreClient::projectChanged, &box, &QDialog::reject);
         box.setInformativeText(tr("It ends when its window is closed. The results stay in the project, see Intruder in the menu."));
         QPushButton *stop = box.addButton(tr("Stop"), QMessageBox::AcceptRole);
         box.exec();
+        if (!here)
+            return; // Another project has come, and has taken it away.
         if (box.clickedButton() != stop)
             return event->ignore();
     }

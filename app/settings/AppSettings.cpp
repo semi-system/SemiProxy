@@ -13,6 +13,7 @@ AppSettings AppSettings::load()
     settings.listeners = store.value(u"proxy/listeners"_s, settings.listeners).toStringList();
     settings.passthrough = store.value(u"proxy/passthrough"_s).toStringList();
     settings.http2 = store.value(u"proxy/http2"_s, true).toBool();
+    settings.upstream.on = store.value(u"upstream/on"_s).toBool();
     settings.upstream.socks = store.value(u"upstream/socks"_s).toBool();
     settings.upstream.host = store.value(u"upstream/host"_s).toString();
     settings.upstream.port = quint16(store.value(u"upstream/port"_s, settings.upstream.port).toUInt());
@@ -36,6 +37,7 @@ void AppSettings::save() const
     store.setValue(u"proxy/listeners"_s, listeners);
     store.setValue(u"proxy/passthrough"_s, passthrough);
     store.setValue(u"proxy/http2"_s, http2);
+    store.setValue(u"upstream/on"_s, upstream.on);
     store.setValue(u"upstream/socks"_s, upstream.socks);
     store.setValue(u"upstream/host"_s, upstream.host);
     store.setValue(u"upstream/port"_s, upstream.port);

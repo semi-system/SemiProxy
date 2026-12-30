@@ -1,5 +1,5 @@
 ; The installer for Windows. It is for one user, so that nobody needs the rights of an administrator.
-; Usage: makensis -DVERSION=1.2.3 -DFOLDER=<unpacked application> -DOUTPUT=<setup.exe> -DROOT=<repository> windows.nsi
+; Usage: makensis -DVERSION=1.2.3 -DFOLDER=<unpacked application> -DOUTPUT=<setup.exe> -DROOT=<repository> -DREMOVE=<list> windows.nsi
 
 Unicode true
 SetCompressor /SOLID lzma
@@ -53,24 +53,23 @@ FunctionEnd
 !insertmacro CLOSED ""
 !insertmacro CLOSED "un."
 
-; Only what an installation has put there: nothing says that the folder has nothing else in it.
-!macro REMOVE
-  RMDir /r "$INSTDIR\plugins"
-  RMDir /r "$INSTDIR\generic"
-  RMDir /r "$INSTDIR\iconengines"
-  RMDir /r "$INSTDIR\imageformats"
-  RMDir /r "$INSTDIR\networkinformation"
-  RMDir /r "$INSTDIR\platforms"
-  RMDir /r "$INSTDIR\styles"
-  RMDir /r "$INSTDIR\tls"
-  RMDir /r "$INSTDIR\licenses"
-  Delete "$INSTDIR\*.dll"
-  Delete "$INSTDIR\semiproxy.exe"
+; Exactly the files of this version, and folders only if nothing else is in them. tools/package.py makes the list.
+!include "${REMOVE}"
+
+!macro TELL_WINDOWS
+  ; The kind of file is another one now, which concerns its icon.
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 !macroend
 
 Section
+  ; Only into a folder of its own: somebody may have chosen one that has other things in it.
+  ${GetFileName} "$INSTDIR" $0
+  StrCmp $0 "${NAME}" +2
+  StrCpy $INSTDIR "$INSTDIR\${NAME}"
   Call WaitUntilClosed
-  !insertmacro REMOVE
+  ; The version before knows best what is its own.
+  IfFileExists "$INSTDIR\uninstall.exe" 0 +2
+  ExecWait '"$INSTDIR\uninstall.exe" /S _?=$INSTDIR'
   SetOutPath "$INSTDIR"
   File /r "${FOLDER}\*"
   WriteUninstaller "$INSTDIR\uninstall.exe"
@@ -93,12 +92,13 @@ Section
   WriteRegDWORD HKCU "${KEY}" "EstimatedSize" "$0"
   WriteRegDWORD HKCU "${KEY}" "NoModify" 1
   WriteRegDWORD HKCU "${KEY}" "NoRepair" 1
+  !insertmacro TELL_WINDOWS
 SectionEnd
 
 ; Projects, settings and the certificate stay: they belong to the user.
 Section "Uninstall"
   Call un.WaitUntilClosed
-  !insertmacro REMOVE
+  !insertmacro REMOVE_FILES
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
   Delete "$SMPROGRAMS\${NAME}.lnk"
@@ -107,4 +107,5 @@ Section "Uninstall"
   StrCmp $0 "SemiProxy.Project" 0 +2
   DeleteRegKey HKCU "Software\Classes\.semi"
   DeleteRegKey HKCU "${KEY}"
+  !insertmacro TELL_WINDOWS
 SectionEnd

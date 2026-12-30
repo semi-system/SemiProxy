@@ -167,6 +167,9 @@ bool MessagePane::hasVersions() const
 void MessagePane::refresh(bool keepPlace)
 {
     if (m_view == Hex) {
+        // What is sent always comes from the editor, whatever is shown.
+        if (m_use == Editor)
+            m_editor->setBytes(m_message.head + m_message.body, keepPlace);
         m_hex->setBytes(m_message.head + m_message.body, keepPlace);
         m_stack->setCurrentWidget(m_hex);
     } else {

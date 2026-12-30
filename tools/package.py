@@ -117,13 +117,20 @@ Description: Intercept, inspect and replay HTTP traffic
 def setup(folder, output, version):
     program = shutil.which("makensis") or r"C:\Program Files (x86)\NSIS\makensis.exe"
     target = output / f"{NAME}-{version}-windows-x64-setup.exe"
+    # What the uninstaller takes away, and nothing else.
+    inside = sorted((path.relative_to(folder) for path in folder.rglob("*")), key=lambda path: len(path.parts), reverse=True)
+    lines = [f'  {"RMDir" if (folder / path).is_dir() else "Delete"} "$INSTDIR\\{str(path).replace("/", chr(92))}"' for path in inside]
+    remove = output / "remove.nsh"
+    remove.write_text("!macro REMOVE_FILES\n" + "\n".join(lines) + "\n!macroend\n", "utf-8")
     subprocess.run([program, "-V2", f"-DVERSION={version}", f"-DFOLDER={folder}", f"-DOUTPUT={target}", f"-DROOT={ROOT}",
-                    ROOT / "packaging/windows.nsi"], check=True)
+                    f"-DREMOVE={remove}", ROOT / "packaging/windows.nsi"], check=True)
+    remove.unlink()
 
 
 def windows(build, qt, folder):
     shutil.copy2(build / f"{PROGRAM}.exe", folder)
-    subprocess.run([qt / "bin/windeployqt.exe", "--release", "--no-translations", "--no-system-d3d-compiler", "--no-opengl-sw",
+    subprocess.run([qt / "bin/windeployqt.exe", "--release", "--no-translations", "--no-system-d3d-compiler", "--no-system-dxc-compiler",
+                    "--no-opengl-sw",
                     "--no-compiler-runtime", folder / f"{PROGRAM}.exe"], check=True)
     # Not every Windows has the runtime of the compiler.
     runtime = next(Path(os.environ["VCToolsRedistDir"]).glob("x64/Microsoft.VC*.CRT"))

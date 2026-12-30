@@ -2,6 +2,8 @@
 
 #include "Tokens.h"
 
+#include <QContextMenuEvent>
+#include <QMenu>
 #include <QScopedValueRollback>
 
 #include <algorithm>
@@ -76,6 +78,7 @@ void MessageEditor::applyColors()
     send(SCI_STYLESETCHECKMONOSPACED, STYLE_DEFAULT, 1);
     send(SCI_STYLECLEARALL);
     send(SCI_STYLESETBOLD, Start, 1);
+    colorStart();
     send(SCI_STYLESETFORE, Name, bgr(t.key));
     send(SCI_STYLESETFORE, String, bgr(t.str));
     send(SCI_STYLESETFORE, Number, bgr(t.num));
@@ -143,20 +146,38 @@ void MessageEditor::setBytes(const QByteArray &bytes, bool keepPlace)
     }
     m_bodyStart = -1;
 
+    const qsizetype space = bytes.startsWith("HTTP/") ? bytes.indexOf(' ') : -1;
+    m_class = space > 0 && space + 1 < bytes.size() ? bytes[space + 1] : 0;
+    colorStart();
+    fitMargin();
+}
+
+// Of the first line, by the status of a response.
+void MessageEditor::colorStart()
+{
     const Tokens &t = tokens();
     QColor start = t.ink;
-    if (bytes.startsWith("HTTP/")) {
-        const qsizetype space = bytes.indexOf(' ');
-        switch (space > 0 && space + 1 < bytes.size() ? bytes[space + 1] : '0') {
-        case '2': start = t.s2; break;
-        case '3': start = t.s3; break;
-        case '4': start = t.s4; break;
-        case '5': start = t.s5; break;
-        default: break;
-        }
+    switch (m_class) {
+    case '2': start = t.s2; break;
+    case '3': start = t.s3; break;
+    case '4': start = t.s4; break;
+    case '5': start = t.s5; break;
+    default: break;
     }
     send(SCI_STYLESETFORE, Start, bgr(start));
-    fitMargin();
+}
+
+void MessageEditor::contextMenuEvent(QContextMenuEvent *event)
+{
+    const bool chosen = !selection().isEmpty(), changes = !send(SCI_GETREADONLY);
+    QMenu menu;
+    if (changes)
+        menu.addAction(tr("Cut") + u'\t' + tr("Ctrl+X"), this, [this] { send(SCI_CUT); })->setEnabled(chosen);
+    menu.addAction(tr("Copy") + u'\t' + tr("Ctrl+C"), this, [this] { send(SCI_COPY); })->setEnabled(chosen);
+    if (changes)
+        menu.addAction(tr("Paste") + u'\t' + tr("Ctrl+V"), this, [this] { send(SCI_PASTE); });
+    menu.addAction(tr("Select all") + u'\t' + tr("Ctrl+A"), this, [this] { send(SCI_SELECTALL); });
+    menu.exec(event->globalPos());
 }
 
 QByteArrayView MessageEditor::view(qsizetype from, qsizetype length) const

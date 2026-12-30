@@ -36,6 +36,7 @@ private:
     void chooseNext();
     void forward();
     void drop();
+    void forwardEdits();
     void sendTo(bool intruder); // or else to the Repeater
 
     CoreClient *m_core;

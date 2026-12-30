@@ -16,6 +16,8 @@
 #include <QTableWidget>
 #include <QVBoxLayout>
 
+#include <utility>
+
 using namespace Qt::StringLiterals;
 
 // More than this is not compared in a sensible time, and hardly looked at.
@@ -109,6 +111,17 @@ ComparerPage::ComparerPage(CoreClient *core, QWidget *parent)
     updateButtons();
 }
 
+ComparerPage::~ComparerPage()
+{
+    closeWindows();
+}
+
+void ComparerPage::closeWindows()
+{
+    for (const QPointer<CompareWindow> &window : std::exchange(m_windows, {}))
+        delete window;
+}
+
 void ComparerPage::load()
 {
     const QString path = QFileDialog::getOpenFileName(this, tr("Load a file to compare"));
@@ -173,7 +186,9 @@ CompareWindow *ComparerPage::compare(bool words)
 {
     const Item &first = m_items[m_first->currentRow()], &second = m_items[m_second->currentRow()];
     auto *window = new CompareWindow(m_core, {tr("Item %1").arg(first.number), first.bytes}, {tr("Item %1").arg(second.number), second.bytes},
-                                     words, this);
+                                     words, nullptr);
+    m_windows.removeAll(nullptr);
+    m_windows << window;
     window->show();
     return window;
 }

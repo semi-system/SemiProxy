@@ -21,10 +21,12 @@
 #include <QMenu>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QRegularExpressionValidator>
 #include <QScopedValueRollback>
 #include <QSpinBox>
 #include <QStackedWidget>
 #include <QTextCursor>
+#include <QTimer>
 #include <QVBoxLayout>
 
 using namespace Qt::StringLiterals;
@@ -83,7 +85,12 @@ PayloadPanel::PayloadPanel(QWidget *parent)
         m_sources->setCurrentIndex(kind);
         emit changed();
     });
-    connect(this, &PayloadPanel::changed, this, &PayloadPanel::showCount);
+    // Not for every key: a file or a list can be very long.
+    auto *later = new QTimer(this);
+    later->setSingleShot(true);
+    later->setInterval(300);
+    connect(this, &PayloadPanel::changed, later, qOverload<>(&QTimer::start));
+    connect(later, &QTimer::timeout, this, &PayloadPanel::showCount);
     connect(m_encode, &QCheckBox::toggled, m_signs, &QLineEdit::setEnabled);
     connect(m_encode, &QCheckBox::toggled, this, &PayloadPanel::changed);
     connect(m_signs, &QLineEdit::textEdited, this, &PayloadPanel::changed);
@@ -176,9 +183,15 @@ void PayloadPanel::makeSources()
 
     auto *numbers = form(page());
     const int most = std::numeric_limits<int>::max();
-    m_from = number(-most, most, 1);
-    m_to = number(-most, most, 100);
-    m_step = number(-most, most, 1);
+    const auto large = [](qint64 value) {
+        auto *edit = new QLineEdit(QString::number(value));
+        edit->setValidator(new QRegularExpressionValidator(QRegularExpression(u"-?\\d{1,18}"_s), edit));
+        edit->setMaximumWidth(190);
+        return edit;
+    };
+    m_from = large(1);
+    m_to = large(100);
+    m_step = large(1);
     m_digits = number(0, 30, 0);
     m_digits->setSpecialValueText(tr("As many as needed"));
     m_digits->setMaximumWidth(190);
@@ -204,9 +217,9 @@ void PayloadPanel::makeSources()
     connect(m_endless, &QCheckBox::toggled, m_count, &QWidget::setDisabled);
 
     connect(m_items, &QPlainTextEdit::textChanged, this, &PayloadPanel::changed);
-    for (QLineEdit *edit : {m_path, m_alphabet})
+    for (QLineEdit *edit : {m_path, m_alphabet, m_from, m_to, m_step})
         connect(edit, &QLineEdit::textEdited, this, &PayloadPanel::changed);
-    for (QSpinBox *box : {m_from, m_to, m_step, m_digits, m_min, m_max, m_count})
+    for (QSpinBox *box : {m_digits, m_min, m_max, m_count})
         connect(box, &QSpinBox::valueChanged, this, &PayloadPanel::changed);
     connect(m_endless, &QCheckBox::toggled, this, &PayloadPanel::changed);
 }
@@ -342,7 +355,8 @@ QString PayloadPanel::payloadCountText() const
 void PayloadPanel::showCount()
 {
     QString error;
-    const qint64 count = CoreClient::payloadCount(set(), &error);
+    const bool list = m_kind->currentIndex() == 0;
+    const qint64 count = list ? (m_items->document()->isEmpty() ? 0 : m_items->blockCount()) : CoreClient::payloadCount(set(), &error);
     m_payloadCount->setText(!error.isEmpty() ? u"–"_s : count < 0 ? tr("Endless") : QLocale::c().toString(count));
 }
 
@@ -396,9 +410,9 @@ QJsonObject PayloadPanel::set() const
         source[u"path"_s] = m_path->text();
         break;
     case 2:
-        source[u"from"_s] = m_from->value();
-        source[u"to"_s] = m_to->value();
-        source[u"step"_s] = m_step->value();
+        source[u"from"_s] = m_from->text().toLongLong();
+        source[u"to"_s] = m_to->text().toLongLong();
+        source[u"step"_s] = m_step->text().toLongLong();
         source[u"digits"_s] = m_digits->value();
         break;
     case 3:
@@ -430,9 +444,9 @@ void PayloadPanel::show(const QJsonObject &set)
     } else if (kind == 1) {
         m_path->setText(source[u"path"_s].toString());
     } else if (kind == 2) {
-        m_from->setValue(source[u"from"_s].toInt());
-        m_to->setValue(source[u"to"_s].toInt());
-        m_step->setValue(source[u"step"_s].toInt(1));
+        m_from->setText(QString::number(source[u"from"_s].toInteger()));
+        m_to->setText(QString::number(source[u"to"_s].toInteger()));
+        m_step->setText(QString::number(source[u"step"_s].toInteger(1)));
         m_digits->setValue(source[u"digits"_s].toInt());
     } else if (kind == 3) {
         m_alphabet->setText(source[u"alphabet"_s].toString());

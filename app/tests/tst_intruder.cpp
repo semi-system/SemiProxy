@@ -208,7 +208,7 @@ private slots:
         auto *list = panel->findChild<QPlainTextEdit *>();
         QApplication::clipboard()->setText(u"one\r\ntwo\r\none\r\n"_s);
         button(panel, u"paste"_s)->click();
-        QCOMPARE(panel->payloadCountText(), u"3"_s);
+        QTRY_COMPARE(panel->payloadCountText(), u"3"_s);
         button(panel, u"deduplicate"_s)->click();
         QCOMPARE(list->toPlainText(), u"one\ntwo"_s);
         panel->findChild<QLineEdit *>(u"item"_s)->setText(u"three"_s);
@@ -225,8 +225,54 @@ private slots:
             if (action->text().startsWith(u"Digits"_s))
                 action->trigger();
         }
-        QCOMPARE(panel->payloadCountText(), u"10"_s);
+        QTRY_COMPARE(panel->payloadCountText(), u"10"_s);
         QTRY_COMPARE(tab->infoText(), u"11 requests"_s);
+    }
+
+    void placesAreNamedAfterWhatIsInThem()
+    {
+        // The last byte of these letters is also the last one of the sign.
+        IntruderTab *tab = newTab("GET /?city=x&user=anna HTTP/1.1\r\n\r\n");
+        tab->requestPane()->editor()->send(SCI_SETSEL, 0, 0);
+        QJsonObject config = tab->config();
+        config[u"request"_s] = QString::fromLatin1(QByteArray("GET /?city=§françois§&user=§anna§ HTTP/1.1\r\n\r\n").toBase64());
+        config[u"kind"_s] = u"pitchfork"_s;
+        m_core->addIntruderTab({}, config);
+        const auto *position = page()->tabs().last()->findChild<QComboBox *>(u"position"_s);
+        QStringList names;
+        for (int i = 0; i < position->count(); ++i)
+            names << position->itemText(i);
+        QVERIFY2(names.contains(u"1 – françois"_s) && names.contains(u"2 – anna"_s), qPrintable(names.join(u'|')));
+    }
+
+    void rulesStayWithoutPayloads()
+    {
+        IntruderTab *tab = newTab("GET /?a=1 HTTP/1.1\r\n\r\n");
+        QVERIFY(!tab->payloads()->set()[u"encode"_s].toString().isEmpty());
+        QJsonObject set = PayloadPanel::emptySet();
+        set[u"steps"_s] = QJsonArray{QJsonObject{{u"kind"_s, u"lower"_s}}};
+        set[u"encode"_s] = QString();
+        tab->payloads()->show(set);
+        emit tab->payloads()->changed();
+        page()->saveAll();
+        const QString path = m_folder->filePath(u"rules.semi"_s);
+        m_core->saveAs(path);
+        QTRY_VERIFY(!m_core->isTemporary());
+        m_core->newProject();
+        QTRY_COMPARE(page()->count(), 0);
+        m_core->openProject(path);
+        QTRY_COMPARE(page()->count(), 1);
+        QCOMPARE(page()->tabs().first()->payloads()->set(), set);
+    }
+
+    void largeNumbersAreCounted()
+    {
+        PayloadPanel panel;
+        QJsonObject set = PayloadPanel::emptySet();
+        set[u"source"_s] = QJsonObject{{u"kind"_s, u"numbers"_s}, {u"from"_s, qint64(84900000000)}, {u"to"_s, qint64(84900000009)}, {u"step"_s, 1}, {u"digits"_s, 0}};
+        panel.show(set);
+        QCOMPARE(panel.set(), set);
+        QCOMPARE(panel.payloadCountText(), u"10"_s);
     }
 
     void rulesChangePayloads()

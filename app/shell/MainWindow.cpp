@@ -34,6 +34,7 @@
 #include <QTime>
 #include <QVBoxLayout>
 
+#include <algorithm>
 #include <memory>
 #include <utility>
 
@@ -148,6 +149,7 @@ void MainWindow::connectCore()
         markTab(Comparer, true);
     });
     m_siteMap = new SiteMapPage(m_core);
+    connect(m_siteMap->requests(), &HistoryPage::browserWanted, this, &MainWindow::openBrowser);
     auto *target = new QTabWidget;
     target->setObjectName(u"target"_s);
     target->setDocumentMode(true);
@@ -299,14 +301,31 @@ void MainWindow::leaveProject(const std::function<void()> &then)
         m_repeater->saveAll();
         m_intruder->saveAll();
     }
-    if (!m_core || !m_core->isTemporary() || (m_core->total() == 0 && m_repeater->count() == 0 && m_intruder->count() == 0))
+    if (!m_core)
+        return then();
+    const QList<AttackInfo> attacks = m_core->attacks();
+    const bool running = std::ranges::any_of(attacks, [](const AttackInfo &attack) {
+        return attack.phase == AttackInfo::Running || attack.phase == AttackInfo::Paused;
+    });
+    if (running) {
+        QMessageBox box(QMessageBox::Question, QApplication::applicationName(), tr("Stop the attack?"), QMessageBox::Cancel, this);
+        box.setInformativeText(tr("An attack of Intruder is still running. It ends with the project; what has come so far stays."));
+        QPushButton *stop = box.addButton(tr("Stop"), QMessageBox::AcceptRole);
+        box.exec();
+        if (box.clickedButton() != stop)
+            return;
+    }
+    const int tabs = m_repeater->count() + m_intruder->count();
+    const bool empty = m_core->total() == 0 && tabs == 0 && attacks.isEmpty() && m_core->scope().isEmpty() && m_core->replaceRules().isEmpty();
+    if (!m_core->isTemporary() || empty)
         return then();
     QMessageBox box(QMessageBox::Question, QApplication::applicationName(), tr("Save the project?"),
                     QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel, this);
     box.button(QMessageBox::Discard)->setText(tr("Discard"));
-    box.setInformativeText(tr("It is temporary. Without saving, its %1 requests and %2 tabs of Repeater and Intruder are lost.")
+    box.setInformativeText(tr("It is temporary. Without saving, its %1 requests, %2 tabs, %3 attacks and all of its rules are lost.")
                                .arg(m_core->total())
-                               .arg(m_repeater->count() + m_intruder->count()));
+                               .arg(tabs)
+                               .arg(attacks.size()));
     box.setDefaultButton(QMessageBox::Save);
     switch (box.exec()) {
     case QMessageBox::Save:
@@ -352,8 +371,14 @@ void MainWindow::closeEvent(QCloseEvent *event)
 {
     if (!m_leaving)
         leaveProject([this] { m_leaving = true; });
-    if (m_leaving)
+    if (m_leaving) {
+        // They have no parent, and would keep the program running.
+        if (m_core) {
+            m_intruder->closeWindows();
+            m_comparer->closeWindows();
+        }
         return event->accept();
+    }
     event->ignore();
     // After saving, which takes a moment.
     if (m_afterSaving)
@@ -462,7 +487,15 @@ void MainWindow::makeIntruderMenu()
                                      .arg(attack.config[u"target"_s][u"host"_s].toString(),
                                           QLocale().toString(QDateTime::fromMSecsSinceEpoch(attack.startedMs), QLocale::ShortFormat));
             results->addAction(text, this, [this, id = attack.id] { m_intruder->showAttack(id); });
-            remove->addAction(text, this, [this, id = attack.id] { m_core->deleteAttack(id); });
+            remove->addAction(text, this, [this, id = attack.id, text] {
+                QMessageBox box(QMessageBox::Question, QApplication::applicationName(), tr("Delete these results?"), QMessageBox::Cancel, this);
+                box.setTextFormat(Qt::PlainText);
+                box.setInformativeText(tr("%1. They cannot be brought back.").arg(text));
+                QPushButton *button = box.addButton(tr("Delete"), QMessageBox::DestructiveRole);
+                box.exec();
+                if (box.clickedButton() == button)
+                    m_intruder->deleteAttack(id);
+            });
         }
         results->setEnabled(!results->isEmpty());
         remove->setEnabled(!remove->isEmpty());

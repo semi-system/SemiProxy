@@ -30,13 +30,18 @@ QList<IntruderTab *> IntruderPage::tabs() const
 
 QList<AttackWindow *> IntruderPage::windows() const
 {
-    return findChildren<AttackWindow *>();
+    QList<AttackWindow *> there;
+    for (const QPointer<AttackWindow> &window : m_windows) {
+        if (window)
+            there << window;
+    }
+    return there;
 }
 
 void IntruderPage::load()
 {
     // The attacks of the other project have ended with it.
-    qDeleteAll(windows());
+    closeWindows();
     removeAll();
     for (const IntruderRequest &request : m_core->intruderTabs())
         add(request);
@@ -63,9 +68,32 @@ AttackWindow *IntruderPage::showAttack(quint64 id)
             return window;
         }
     }
-    auto *window = new AttackWindow(m_core, id, this);
+    // Without a parent, or it would always be before the main window.
+    auto *window = new AttackWindow(m_core, id, nullptr);
+    m_windows.removeAll(nullptr);
+    m_windows << window;
     window->show();
     return window;
+}
+
+IntruderPage::~IntruderPage()
+{
+    closeWindows();
+}
+
+void IntruderPage::closeWindows()
+{
+    qDeleteAll(windows());
+    m_windows.clear();
+}
+
+void IntruderPage::deleteAttack(quint64 id)
+{
+    for (AttackWindow *window : windows()) {
+        if (window->id() == id)
+            delete window;
+    }
+    m_core->deleteAttack(id);
 }
 
 void IntruderPage::nameChanged(QWidget *page, const QString &name)

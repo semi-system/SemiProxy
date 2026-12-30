@@ -9,12 +9,16 @@
 
 #include <QCheckBox>
 #include <QComboBox>
+#include <QElapsedTimer>
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLocale>
+#include <QMenu>
 #include <QPlainTextEdit>
+#include <QPointer>
 #include <QPushButton>
+#include <QShortcut>
 #include <QScopedValueRollback>
 #include <QScrollArea>
 #include <QSpinBox>
@@ -102,8 +106,12 @@ IntruderTab::IntruderTab(CoreClient *core, const IntruderRequest &request, QWidg
     m_later->setSingleShot(true);
     m_later->setInterval(400);
     connect(m_later, &QTimer::timeout, this, [this] {
+        QElapsedTimer took;
+        took.start();
         save();
         check();
+        // With very long lists it is noticed, and then it comes less often.
+        m_later->setInterval(took.elapsed() > 60 ? 3000 : 400);
     });
     connect(m_start, &QPushButton::clicked, this, &IntruderTab::start);
     connect(m_kind, &QComboBox::currentIndexChanged, this, [this] {
@@ -111,14 +119,26 @@ IntruderTab::IntruderTab(CoreClient *core, const IntruderRequest &request, QWidg
         check(); // There may be other payload sets now.
     });
     connect(m_request, &MessagePane::changed, this, &IntruderTab::changed);
+    const auto plain = [this] { return CoreClient::clearMarks(m_request->bytes()); };
+    const auto toRepeater = [this, plain] { m_core->addRepeaterTab({0, {}, m_target, plain()}); };
+    const auto toIntruder = [this, plain] { m_core->addIntruderTab({}, CoreClient::attackConfig(m_target, plain())); };
+    connect(new QShortcut(Qt::CTRL | Qt::Key_R, this), &QShortcut::activated, this, toRepeater);
+    connect(new QShortcut(Qt::CTRL | Qt::Key_I, this), &QShortcut::activated, this, toIntruder);
+    connect(m_request, &MessagePane::menuWanted, this, [this, toRepeater, toIntruder](QMenu *menu) {
+        menu->addAction(tr("Send to Intruder") + u'\t' + tr("Ctrl+I"), this, toIntruder);
+        menu->addAction(tr("Send to Repeater") + u'\t' + tr("Ctrl+R"), this, toRepeater);
+    });
+    connect(themeNotifier(), &ThemeNotifier::changed, this, &IntruderTab::check);
     connect(m_payloads, &PayloadPanel::changed, this, &IntruderTab::changed);
     connect(m_set, &QComboBox::activated, this, &IntruderTab::chooseSet);
     connect(add, &QPushButton::clicked, this, &IntruderTab::markSelection);
     connect(clear, &QPushButton::clicked, this, [this] { mark(CoreClient::clearMarks(m_request->bytes())); });
     connect(automatic, &QPushButton::clicked, this, [this] { mark(CoreClient::autoMark(m_request->bytes())); });
     connect(m_targetButton, &QPushButton::clicked, this, [this] {
-        TargetDialog dialog(m_target, this);
-        if (dialog.exec() == QDialog::Accepted) {
+        const QPointer<IntruderTab> here(this);
+        TargetDialog dialog(m_target, window());
+        connect(m_core, &CoreClient::projectChanged, &dialog, &QDialog::reject);
+        if (dialog.exec() == QDialog::Accepted && here) {
             setTarget(dialog.target());
             changed();
         }
@@ -150,6 +170,7 @@ QWidget *IntruderTab::makeSettings()
     };
 
     section(tr("Payloads"));
+    m_set->setObjectName(u"position"_s);
     m_payloads->addHead(tr("Payload position"), m_set);
     all->addWidget(m_payloads);
 
@@ -253,10 +274,6 @@ void IntruderTab::load(const QJsonObject &config)
         m_sets << set.toObject();
     if (m_sets.isEmpty())
         m_sets << PayloadPanel::emptySet();
-    // A new one comes from the core, which does not know what people usually want to be encoded.
-    if (m_sets.size() == 1 && m_sets.first()[u"source"_s].toObject()[u"items"_s].toArray().isEmpty() && m_sets.first()[u"encode"_s].toString().isEmpty()
-        && m_sets.first()[u"source"_s].toObject()[u"kind"_s] == u"list"_s)
-        m_sets.first() = PayloadPanel::emptySet();
     m_shownSet = 0;
     m_payloads->show(m_sets.first());
     m_connections->setValue(config[u"connections"_s].toInt(10));
@@ -331,11 +348,13 @@ void IntruderTab::check()
         m_sets << PayloadPanel::emptySet();
     QStringList names{tr("All payload positions")};
     if (several) {
-        const QList<QByteArray> parts = m_request->bytes().split(MARK.back()); // The sign is two bytes, and its last one is enough.
+        const QByteArray text = m_request->bytes();
         names.clear();
+        qsizetype from = 0;
         for (int i = 0; i < needed; ++i) {
-            QByteArray value = parts.value(i * 2 + 1);
-            value.chop(1);
+            const qsizetype start = text.indexOf(MARK, from), end = start < 0 ? -1 : text.indexOf(MARK, start + MARK.size());
+            const QByteArray value = end < 0 ? QByteArray() : text.mid(start + MARK.size(), end - start - MARK.size());
+            from = end < 0 ? text.size() : end + MARK.size();
             names << tr("%1 – %2").arg(i + 1).arg(QString::fromUtf8(value.left(40)).simplified());
         }
     }
@@ -395,8 +414,9 @@ void IntruderTab::markSelection()
 void IntruderTab::start()
 {
     if (m_target.host.isEmpty()) {
+        const QPointer<IntruderTab> here(this);
         m_targetButton->click();
-        if (m_target.host.isEmpty())
+        if (!here || m_target.host.isEmpty())
             return;
     }
     save();

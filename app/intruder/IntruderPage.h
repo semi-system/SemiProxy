@@ -3,6 +3,8 @@
 #include "RequestTabs.h"
 #include "Types.h"
 
+#include <QPointer>
+
 class AttackWindow;
 class CoreClient;
 class IntruderTab;
@@ -13,6 +15,7 @@ class IntruderPage : public RequestTabs
 
 public:
     explicit IntruderPage(CoreClient *core, QWidget *parent = nullptr);
+    ~IntruderPage() override;
 
     QList<IntruderTab *> tabs() const;
     void addEmpty() override;
@@ -20,6 +23,8 @@ public:
     // The results of an attack, in a window of their own.
     AttackWindow *showAttack(quint64 id);
     QList<AttackWindow *> windows() const;
+    void closeWindows(); // without a question
+    void deleteAttack(quint64 id); // and its window
 
 protected:
     void nameChanged(QWidget *page, const QString &name) override;
@@ -30,4 +35,5 @@ private:
     void add(const IntruderRequest &request);
 
     CoreClient *m_core;
+    QList<QPointer<AttackWindow>> m_windows;
 };

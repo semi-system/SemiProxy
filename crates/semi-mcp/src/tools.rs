@@ -9,7 +9,7 @@ use semi_core::engine::{Engine, Event, MessageView};
 use semi_core::filter::{Cancel, Column, Filter, Sort, mime, status};
 use semi_core::intruder::attack::Kind;
 use semi_core::intruder::lists;
-use semi_core::intruder::payloads::PayloadSet;
+use semi_core::intruder::payloads::{PayloadSet, SIGNS};
 use semi_core::intruder::runner::{Config, Match, Phase, ResultColumn};
 use semi_core::scope::Scope;
 use semi_core::sender::{Redirects, SendOptions, Target};
@@ -474,7 +474,7 @@ impl Tools {
             return Ok(answer);
         }
         let column = match text(arguments, "sort") {
-            "payload" => ResultColumn::Payload,
+            "payload" => ResultColumn::Payload(0),
             "status" => ResultColumn::Status,
             "length" => ResultColumn::Length,
             "duration" => ResultColumn::Duration,
@@ -598,7 +598,6 @@ impl Tools {
     }
 
     fn start_attack(&self, engine: &Engine, arguments: &Value) -> Outcome {
-        const SIGNS: &str = " ./\\=<>?+&*;:\"{}|^`#";
         let (target, _) = self.target(engine, text(arguments, "url"))?;
         let request = self.request(&target, text(arguments, "raw"))?;
         let kind = match text(arguments, "type") {

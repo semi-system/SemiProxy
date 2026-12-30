@@ -23,6 +23,7 @@ public:
 protected:
     void nameChanged(QWidget *page, const QString &name) override;
     void closed(QWidget *page) override;
+    QString whatIsLost(QWidget *page) const override;
 
 private:
     void load();

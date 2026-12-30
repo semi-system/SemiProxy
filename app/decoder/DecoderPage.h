@@ -36,6 +36,7 @@ public:
 
     const std::optional<DecoderStep> &step() const { return m_step; }
     void setBytes(const QByteArray &bytes, const QString &problem = {});
+    void replace(const QByteArray &bytes); // which can be undone
     QByteArray bytes() const;
     QString problemText() const;
     MessageEditor *editor() const { return m_editor; }

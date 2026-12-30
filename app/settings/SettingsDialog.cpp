@@ -151,7 +151,7 @@ SettingsDialog::SettingsDialog(const CoreClient *core, const AppSettings &settin
     };
     connect(m_upstreamKind, &QComboBox::currentIndexChanged, this, check);
     connect(m_upstreamHost, &QLineEdit::textChanged, this, check);
-    m_upstreamKind->setCurrentIndex(settings.upstream.host.isEmpty() ? 0 : settings.upstream.socks ? 2 : 1);
+    m_upstreamKind->setCurrentIndex(!settings.upstream.on ? 0 : settings.upstream.socks ? 2 : 1);
     check();
 
     section(tr("AI access"), tr("Claude Code, Cursor, VS Code and others can read your history and work with it, through the Model Context Protocol. "
@@ -294,19 +294,20 @@ AppSettings SettingsDialog::settings() const
             settings.passthrough << host;
     }
     settings.http2 = m_http2->isChecked();
-    settings.upstream = {};
     settings.ai = {m_ai->isChecked(), quint16(m_aiPort->value()), m_ai->isChecked() ? m_aiToken : m_settings.ai.token, m_aiRights->currentIndex() == 1,
                    m_aiHide->isChecked()};
-    if (m_upstreamKind->currentIndex() > 0) {
+    // What is turned off is still remembered.
+    settings.upstream.on = m_upstreamKind->currentIndex() > 0;
+    if (settings.upstream.on)
         settings.upstream.socks = m_upstreamKind->currentIndex() == 2;
-        settings.upstream.host = m_upstreamHost->text().trimmed();
-        settings.upstream.port = quint16(m_upstreamPort->value());
-        settings.upstream.user = m_upstreamUser->text();
-        settings.upstream.password = m_upstreamPassword->text();
-        for (const QString &host : m_upstreamExcept->text().split(u',')) {
-            if (!host.trimmed().isEmpty())
-                settings.upstream.except << host.trimmed();
-        }
+    settings.upstream.host = m_upstreamHost->text().trimmed();
+    settings.upstream.port = quint16(m_upstreamPort->value());
+    settings.upstream.user = m_upstreamUser->text();
+    settings.upstream.password = m_upstreamPassword->text();
+    settings.upstream.except.clear();
+    for (const QString &host : m_upstreamExcept->text().split(u',')) {
+        if (!host.trimmed().isEmpty())
+            settings.upstream.except << host.trimmed();
     }
     settings.browser = m_browser->currentData().toString();
     settings.bodyLimitMb = m_bodyLimit->value();

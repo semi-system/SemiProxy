@@ -135,6 +135,15 @@ void DecoderBlock::setBytes(const QByteArray &bytes, const QString &problem)
     m_problem->setText(problem);
 }
 
+void DecoderBlock::replace(const QByteArray &bytes)
+{
+    m_problem->clear();
+    m_editor->send(SCI_SELECTALL);
+    m_editor->replaceSelection(bytes);
+    m_editor->send(SCI_SETEMPTYSELECTION);
+    m_hex->setBytes(bytes);
+}
+
 QByteArray DecoderBlock::bytes() const
 {
     return m_editor->bytes();
@@ -166,7 +175,7 @@ DecoderPage::DecoderPage(QWidget *parent) : QWidget(parent), m_column(new QVBoxL
 void DecoderPage::setInput(const QByteArray &bytes)
 {
     cut(1);
-    m_blocks.first()->setBytes(bytes);
+    m_blocks.first()->replace(bytes);
 }
 
 void DecoderPage::add(int after, const DecoderStep &step)

@@ -47,7 +47,8 @@ private:
     QStackedWidget *m_sources;
     QPlainTextEdit *m_items;
     QLineEdit *m_path;
-    QSpinBox *m_from, *m_to, *m_step, *m_digits;
+    QLineEdit *m_from, *m_to, *m_step; // larger numbers than a spin box has
+    QSpinBox *m_digits;
     QLineEdit *m_alphabet;
     QSpinBox *m_min, *m_max;
     QSpinBox *m_count;

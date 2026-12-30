@@ -94,7 +94,8 @@ public:
     void openAttack(quint64 id);
     void closeAttack(quint64 id); // which stops it
     void deleteAttack(quint64 id);
-    void orderResults(quint64 id, ResultOrder order, bool descending, const QString &text);
+    // `index` tells which payload, match or extract is meant.
+    void orderResults(quint64 id, ResultOrder order, int index, bool descending, const QString &text);
     qint64 resultCount(quint64 id) const;
     QList<AttackResult> resultPage(quint64 id, qint64 from, int count) const;
     quint64 loadResult(quint64 id, quint64 number, bool response);

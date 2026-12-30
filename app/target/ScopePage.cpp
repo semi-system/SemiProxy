@@ -32,7 +32,8 @@ ScopePage::ScopePage(CoreClient *core, QWidget *parent)
             add(*rule);
     });
     connect(m_list, &RuleList::editWanted, this, [this](int row) {
-        if (const auto rule = ask(m_rules[row])) {
+        const ScopeRule before = m_rules[row];
+        if (const auto rule = ask(before); rule && m_rules.value(row) == before) {
             m_rules[row] = *rule;
             store();
         }
@@ -120,6 +121,8 @@ std::optional<ScopeRule> ScopePage::ask(const ScopeRule &rule)
     form->addRow(buttons);
     connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    // Another project has other rules.
+    connect(m_core, &CoreClient::projectChanged, &dialog, &QDialog::reject);
     const auto current = [&] { return ScopeRule{rule.enabled, kind->currentIndex() == 0, text->text().trimmed(), regex->isChecked()}; };
     const auto check = [&] {
         const QString wrong = CoreClient::scopeProblem(current());

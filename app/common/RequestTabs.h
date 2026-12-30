@@ -27,6 +27,8 @@ protected:
 
     virtual void nameChanged(QWidget *page, const QString &name) = 0;
     virtual void closed(QWidget *page) = 0; // before it is deleted
+    // What cannot be brought back once it is closed, to ask before. Nothing if there is no need to.
+    virtual QString whatIsLost(QWidget *) const { return {}; }
 
 private:
     void askForName(int index);

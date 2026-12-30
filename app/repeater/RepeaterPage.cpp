@@ -72,6 +72,13 @@ void RepeaterPage::closed(QWidget *page)
     m_core->closeRepeaterTab(qobject_cast<RepeaterTab *>(page)->id());
 }
 
+QString RepeaterPage::whatIsLost(QWidget *page) const
+{
+    const int count = qobject_cast<RepeaterTab *>(page)->entryCount();
+    return count == 0 ? QString() : count == 1 ? tr("The request that was sent from it, and its answer, are deleted.")
+                                               : tr("The %1 requests that were sent from it, and their answers, are deleted.").arg(count);
+}
+
 void RepeaterPage::saveAll()
 {
     for (RepeaterTab *tab : tabs())

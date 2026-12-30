@@ -40,7 +40,7 @@ public:
 private:
     void go(int place);
     void showButtons();
-    void editTarget();
+    bool editTarget();
 
     CoreClient *m_core;
     quint64 m_id;
@@ -55,6 +55,7 @@ private:
     int m_at = -1;                     // the entry that is shown
     std::optional<QByteArray> m_draft; // what was typed and not sent before going back
     QByteArray m_shown;                // the request as it was before anything was typed
+    QByteArray m_sent;                 // what is waited for
     bool m_sending = false;
     bool m_unsaved = false;
     quint64 m_requestLoad = 0, m_responseLoad = 0;

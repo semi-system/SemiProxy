@@ -2,9 +2,12 @@
 
 #include "Tokens.h"
 
+#include <QApplication>
 #include <QInputDialog>
 #include <QLabel>
 #include <QMenu>
+#include <QMessageBox>
+#include <QPointer>
 #include <QPushButton>
 #include <QStackedWidget>
 #include <QTabBar>
@@ -109,17 +112,27 @@ void RequestTabs::askForName(int index)
 {
     if (index < 0)
         return;
+    const QPointer<QWidget> page = m_tabs->widget(index);
     bool fine = false;
     const QString name = QInputDialog::getText(this, tr("Rename"), tr("Name of this tab"), QLineEdit::Normal, names().value(index), &fine);
-    if (fine)
-        rename(index, name);
+    // Others may have come and gone meanwhile.
+    if (fine && page)
+        rename(m_tabs->indexOf(page), name);
 }
 
 void RequestTabs::close(int index)
 {
-    QWidget *page = m_tabs->widget(index);
+    const QPointer<QWidget> page = m_tabs->widget(index);
     if (!page)
         return;
+    if (const QString loss = whatIsLost(page); !loss.isEmpty()) {
+        QMessageBox box(QMessageBox::Question, QApplication::applicationName(), tr("Close this tab?"), QMessageBox::Cancel, this);
+        box.setInformativeText(loss);
+        QPushButton *close = box.addButton(tr("Close"), QMessageBox::AcceptRole);
+        box.exec();
+        if (box.clickedButton() != close || !page)
+            return;
+    }
     closed(page);
     delete page;
     showPages();

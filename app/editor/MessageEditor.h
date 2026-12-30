@@ -51,11 +51,16 @@ public:
     void undo();
     Part partAt(qsizetype position) const;
 
+protected:
+    // For editors that have no menu of their own.
+    void contextMenuEvent(QContextMenuEvent *event) override;
+
 signals:
     void edited(); // by the user, and not by setBytes
 
 private:
     void applyColors();
+    void colorStart();
     void fitMargin();
     void markPositions();
     void colorize(qsizetype end);
@@ -65,6 +70,7 @@ private:
     qsizetype m_bodyStart = -1; // unknown until somebody asks
     bool m_loading = false;
     bool m_plain = false;
+    char m_class = 0; // the first digit of the status
     bool m_bodyOnly = false;
     QByteArray m_sign;
     bool m_marking = false;

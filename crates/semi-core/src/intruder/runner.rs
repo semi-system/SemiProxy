@@ -174,14 +174,16 @@ pub struct ResultRow {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResultColumn {
     Number,
-    Payload,
+    /// One of them, as the others.
+    Payload(usize),
     Position,
     Status,
     Length,
     Duration,
+    FirstByte,
     Error,
-    Matches,
-    Extracts,
+    Matches(usize),
+    Extracts(usize),
 }
 
 /// What everybody can see of an attack that is running.
@@ -553,16 +555,18 @@ pub(crate) fn attacks(store: &Store) -> Result<Vec<AttackInfo>, StoreError> {
 
 /// The numbers of the results in this order, of those that have all words of `text` in them.
 pub(crate) fn order(store: &Store, id: u64, column: ResultColumn, descending: bool, text: &str) -> Result<Vec<u64>, StoreError> {
+    // The numbers are from the program, and never from anybody else.
     let column = match column {
-        ResultColumn::Number => "number",
-        ResultColumn::Payload => "nullif(payloads, '[]') COLLATE NOCASE",
-        ResultColumn::Position => "position",
-        ResultColumn::Status => "status",
-        ResultColumn::Length => "length",
-        ResultColumn::Duration => "duration_ms",
-        ResultColumn::Error => "error",
-        ResultColumn::Matches => "matches",
-        ResultColumn::Extracts => "extracts COLLATE NOCASE",
+        ResultColumn::Number => "number".to_owned(),
+        ResultColumn::Payload(at) => format!("json_extract(payloads, '$[{at}]') COLLATE NOCASE"),
+        ResultColumn::Position => "position".to_owned(),
+        ResultColumn::Status => "status".to_owned(),
+        ResultColumn::Length => "length".to_owned(),
+        ResultColumn::Duration => "duration_ms".to_owned(),
+        ResultColumn::FirstByte => "first_byte_ms".to_owned(),
+        ResultColumn::Error => "error".to_owned(),
+        ResultColumn::Matches(at) => format!("(matches >> {}) & 1", at.min(63)),
+        ResultColumn::Extracts(at) => format!("json_extract(extracts, '$[{at}]') COLLATE NOCASE"),
     };
     let direction = if descending { "DESC" } else { "ASC" };
     let words: Vec<String> = text.split_whitespace().map(str::to_lowercase).collect();

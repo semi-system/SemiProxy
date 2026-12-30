@@ -140,12 +140,16 @@ void SiteMapPage::openMenu(const QPoint &place)
     menu.addAction(tr("Add to scope"), this, [this, start] { m_core->addToScope(start, true); });
     menu.addAction(tr("Exclude from scope"), this, [this, start] { m_core->addToScope(start, false); });
     menu.addSeparator();
-    menu.addAction(tr("Expand branch"), this, [this, index] {
-        m_model->fetchMore(index);
+    // The tree may be made anew while the menu is open.
+    const QPersistentModelIndex kept(index);
+    menu.addAction(tr("Expand branch"), this, [this, kept] {
+        if (!kept.isValid())
+            return;
+        m_model->fetchMore(kept);
         // Everything at once could be a hundred thousand rows.
-        m_tree->expandRecursively(index, 3);
+        m_tree->expandRecursively(kept, 3);
     });
-    menu.addAction(tr("Collapse branch"), this, [this, index] { m_tree->collapse(index); });
+    menu.addAction(tr("Collapse branch"), this, [this, kept] { m_tree->collapse(kept); });
     menu.addSeparator();
     menu.addAction(tr("Copy URL"), this, [start] { QGuiApplication::clipboard()->setText(start); });
     menu.exec(m_tree->viewport()->mapToGlobal(place));

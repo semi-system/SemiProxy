@@ -42,6 +42,7 @@ private:
     quint64 m_id;
     QList<Column> m_columns;
     ResultOrder m_order = ResultOrder::Number;
+    int m_index = 0; // which of several payloads, matches or extracts
     bool m_descending = false;
     QString m_text;
     int m_count = 0;

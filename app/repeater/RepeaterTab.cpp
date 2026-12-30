@@ -10,6 +10,7 @@
 #include <QLabel>
 #include <QLocale>
 #include <QMenu>
+#include <QPointer>
 #include <QPushButton>
 #include <QShortcut>
 #include <QSplitter>
@@ -117,11 +118,16 @@ void RepeaterTab::setTarget(const Target &target)
     showButtons();
 }
 
-void RepeaterTab::editTarget()
+// Tells whether this tab is still there: another project may have come while it was asked.
+bool RepeaterTab::editTarget()
 {
-    TargetDialog dialog(m_target, this);
-    if (dialog.exec() == QDialog::Accepted)
+    const QPointer<RepeaterTab> here(this);
+    TargetDialog dialog(m_target, window());
+    connect(m_core, &CoreClient::projectChanged, &dialog, &QDialog::reject);
+    const bool accepted = dialog.exec() == QDialog::Accepted;
+    if (here && accepted)
         setTarget(dialog.target());
+    return here;
 }
 
 QString RepeaterTab::statusText() const
@@ -141,13 +147,13 @@ void RepeaterTab::send()
     if (m_sending)
         return;
     if (m_target.host.isEmpty()) {
-        editTarget();
-        if (m_target.host.isEmpty())
+        if (!editTarget() || m_target.host.isEmpty())
             return;
     }
     save();
     m_sending = true;
     m_draft.reset();
+    m_sent = m_request->bytes();
     m_status->setText(tr("Waiting for %1…").arg(m_target.url()));
     m_core->repeat({m_id, m_name, m_target, m_request->bytes()}, m_options);
     showButtons();
@@ -157,25 +163,28 @@ void RepeaterTab::cancel()
 {
     m_core->cancelRepeat(m_id);
     m_sending = false;
-    m_status->setText(tr("Cancelled"));
     showButtons();
+    m_status->setText(tr("Cancelled"));
 }
 
 void RepeaterTab::done(quint64 entry)
 {
+    // Without it an AI has sent something from here, and not the user.
+    const bool mine = std::exchange(m_sending, false);
+    const bool typed = m_request->bytes() != (mine ? m_sent : m_shown);
+    const bool browsed = mine && m_request->bytes() == m_shown;
+    const bool atEnd = m_at == m_entries.size() - 1;
     m_entries << entry;
-    // An AI has sent it from here, and not the user, who may be writing something.
-    if (!std::exchange(m_sending, false)) {
-        if (m_at >= 0 && m_at == m_entries.size() - 2 && m_request->bytes() == m_shown)
-            go(m_at + 1);
-        else if (m_at < 0)
-            go(0);
-        else
-            showButtons();
-        return;
-    }
+    if (!mine && (typed || !atEnd))
+        return showButtons();
     m_at = int(m_entries.size()) - 1;
-    m_shown = m_request->bytes();
+    if (mine)
+        m_shown = m_sent;
+    if (!mine || (typed && browsed)) {
+        // What stands there belongs to another answer.
+        m_requestLoad = m_core->loadRepeaterEntry(entry, false);
+        setTarget(m_core->repeaterEntry(entry).target);
+    }
     m_responseLoad = m_core->loadRepeaterEntry(entry, true);
     showButtons();
 }
@@ -184,14 +193,15 @@ void RepeaterTab::go(int place)
 {
     if (place < 0 || place > m_entries.size() - (m_draft ? 0 : 1))
         return;
+    // Nothing that was typed is ever lost by looking at something else.
+    if (m_request->bytes() != m_shown)
+        m_draft = m_request->bytes();
     if (place == m_entries.size()) {
         // Back to what was not sent yet.
         m_shown = *m_draft;
         m_request->setMessage({m_shown, {}, {}, {}});
         m_response->clear();
     } else {
-        if (m_at == m_entries.size() - 1 && place < m_at && m_request->bytes() != m_shown)
-            m_draft = m_request->bytes();
         m_requestLoad = m_core->loadRepeaterEntry(m_entries[place], false);
         m_responseLoad = m_core->loadRepeaterEntry(m_entries[place], true);
         setTarget(m_core->repeaterEntry(m_entries[place]).target);

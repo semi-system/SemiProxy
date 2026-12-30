@@ -130,7 +130,7 @@ fn results_can_be_sorted_and_searched() {
     };
     assert_eq!(view(ResultColumn::Status, false, ""), [3, 2, 0, 1]);
     assert_eq!(view(ResultColumn::Length, true, ""), [2, 3, 0, 1]);
-    assert_eq!(view(ResultColumn::Payload, false, ""), [0, 3, 2, 1]);
+    assert_eq!(view(ResultColumn::Payload(0), false, ""), [0, 3, 2, 1]);
     assert_eq!(view(ResultColumn::Number, true, ""), [3, 2, 1, 0]);
     assert_eq!(view(ResultColumn::Number, false, "BO"), [2]);
     assert_eq!(view(ResultColumn::Number, false, "404"), [0, 1]);
@@ -360,4 +360,21 @@ fn every_payload_gets_its_own_answer() {
     let id = setup.start(&config);
     setup.results(id);
     assert_eq!(server.received().len(), 4, "every one on a connection of its own");
+}
+
+#[test]
+fn every_column_has_its_own_order() {
+    let setup = setup();
+    let server = setup.server(Script::Reply(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".to_vec()));
+    let mut both = config(server.port(), "GET /§x§/§y§ HTTP/1.1\r\n\r\n", &["a", "b", "c"]);
+    both.kind = Kind::Pitchfork;
+    both.sets.push(PayloadSet::new(Source::List { items: ["3", "1", "2"].map(str::to_owned).to_vec() }));
+    let id = setup.start(&both);
+    setup.results(id);
+    let order =
+        |column| -> Vec<u64> { setup.engine.attack_rows(id, column, false, "", 0, 10).unwrap().1.iter().map(|row| row.number).collect() };
+    assert_eq!(order(ResultColumn::Payload(0)), [0, 1, 2, 3]);
+    assert_eq!(order(ResultColumn::Payload(1)), [0, 2, 3, 1]);
+    assert_eq!(order(ResultColumn::Matches(5)), [0, 1, 2, 3]);
+    assert_eq!(order(ResultColumn::FirstByte).len(), 4);
 }

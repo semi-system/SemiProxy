@@ -21,7 +21,7 @@ ResultModel::ResultModel(CoreClient *core, const AttackInfo &attack, QObject *pa
     if (kind == u"sniper"_s && positions > 1)
         m_columns << Column{PositionColumn, 0, tr("Position"), ResultOrder::Position};
     m_columns << Column{FixedColumn, Status, tr("Status"), ResultOrder::Status} << Column{FixedColumn, Length, tr("Length"), ResultOrder::Length}
-              << Column{FixedColumn, Time, tr("Time"), ResultOrder::Duration} << Column{FixedColumn, FirstByte, tr("First byte"), ResultOrder::Duration};
+              << Column{FixedColumn, Time, tr("Time"), ResultOrder::Duration} << Column{FixedColumn, FirstByte, tr("First byte"), ResultOrder::FirstByte};
     int index = 0;
     for (const QJsonValue &match : attack.config[u"matches"_s].toArray())
         m_columns << Column{MatchColumn, index++, match[u"text"_s].toString(), ResultOrder::Matches};
@@ -136,14 +136,15 @@ void ResultModel::sort(int column, Qt::SortOrder order)
     if (column < 0 || column >= m_columns.size())
         return;
     m_order = m_columns[column].order;
+    m_index = m_columns[column].kind == FixedColumn ? 0 : m_columns[column].index;
     m_descending = order == Qt::DescendingOrder;
-    m_core->orderResults(m_id, m_order, m_descending, m_text);
+    m_core->orderResults(m_id, m_order, m_index, m_descending, m_text);
 }
 
 void ResultModel::setText(const QString &text)
 {
     m_text = text;
-    m_core->orderResults(m_id, m_order, m_descending, m_text);
+    m_core->orderResults(m_id, m_order, m_index, m_descending, m_text);
 }
 
 void ResultModel::refresh()

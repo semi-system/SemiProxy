@@ -23,6 +23,10 @@ Scintilla, https://www.scintilla.org
     See Scintilla.txt.
 OpenSSL, https://www.openssl.org
     Under the Apache License 2.0, see OpenSSL.txt.
+ICU, https://icu.unicode.org, only on Linux
+    Under the Unicode License 3, see Unicode.txt.
+The runtime of Microsoft Visual C++, only on Windows
+    Under the terms of Visual Studio, which allow to pass it on with a program.
 SQLite, https://www.sqlite.org
     In the public domain.
 Inter and JetBrains Mono
@@ -52,17 +56,31 @@ def crates(target):
     return sorted((packages[identifier] for identifier in found if packages[identifier]["source"]), key=lambda package: package["name"])
 
 
+def texts_of(package):
+    folder = Path(package["manifest_path"]).parent
+    return [path.read_text("utf-8", "replace").strip() for path in sorted(folder.iterdir()) if path.is_file() and TEXTS.match(path.name)]
+
+
 def main():
     build, qt, output = Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3])
     output.mkdir(parents=True, exist_ok=True)
     target = "x86_64-pc-windows-msvc" if sys.platform == "win32" else "x86_64-unknown-linux-gnu"
     parts, same = [], {}
-    for package in crates(target):
+    by_place = {}
+    everything = crates(target)
+    for package in everything:
+        texts = texts_of(package)
+        if texts:
+            by_place.setdefault(package["repository"], texts)
+    for package in everything:
         folder = Path(package["manifest_path"]).parent
-        texts = [path.read_text("utf-8", "replace").strip() for path in sorted(folder.iterdir()) if path.is_file() and TEXTS.match(path.name)]
+        texts = texts_of(package)
         title = f"{package['name']} {package['version']}, {package['license'] or 'see below'}, {package['repository'] or ''}"
         if package["name"] == "openssl-src":
             shutil.copy2(folder / "openssl/LICENSE.txt", output / "OpenSSL.txt")
+        if not texts:
+            # Some leave it to another package from the same place.
+            texts = by_place.get(package["repository"], [])
         if not texts and not package["license"]:
             sys.exit(f"Nobody knows the licence of {package['name']}")
         text = "\n\n".join(texts) or f"Its package has no text of {package['license']}."

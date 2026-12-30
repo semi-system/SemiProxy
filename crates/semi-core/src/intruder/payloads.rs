@@ -98,6 +98,11 @@ impl PayloadSet {
         PayloadSet { source, steps: Vec::new(), encode: String::new() }
     }
 
+    /// Without payloads yet, and with what most people want for the rest.
+    pub fn usual() -> PayloadSet {
+        PayloadSet { encode: SIGNS.into(), ..PayloadSet::new(Source::List { items: Vec::new() }) }
+    }
+
     pub fn from_json(text: &str) -> Result<PayloadSet, String> {
         serde_json::from_str(text).map_err(|error| error.to_string())
     }
@@ -153,6 +158,9 @@ fn count_lines(path: &Path, count: impl FnOnce() -> Result<u64, String>) -> Resu
     *last = about.map(|(size, time)| (path.to_owned(), size, time, lines));
     Ok(lines)
 }
+
+/// These would mean something else in most parts of a request. The space would end its target.
+pub const SIGNS: &str = " ./\\=<>?+&*;:\"{}|^`#";
 
 const NO_STEP: &str = "The step between two numbers cannot be 0";
 

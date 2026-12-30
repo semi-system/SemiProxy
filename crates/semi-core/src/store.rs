@@ -243,6 +243,7 @@ struct Place {
 }
 
 type AfterCommit = Box<dyn FnOnce(bool) + Send>;
+type Write = Box<dyn FnOnce(&Connection) -> Result<(), StoreError> + Send>;
 
 enum Job {
     Begin(u64, Start),
@@ -252,7 +253,7 @@ enum Job {
     Edited(u64, Side, Vec<u8>, Option<Vec<u8>>),
     /// Something of another part. What it gives back is run once it is known whether all of it is in the file.
     Write(Box<dyn FnOnce(&Connection) -> AfterCommit + Send>),
-    Later(Box<dyn FnOnce(&Connection) -> Result<(), StoreError> + Send>),
+    Later(Write),
     Annotate(u64, String, u8),
     Frames(Frames),
     Setting(String, String),

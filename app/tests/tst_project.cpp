@@ -25,6 +25,7 @@
 #include <QClipboard>
 #include <QMenu>
 #include <QTcpSocket>
+#include <QTimer>
 #include <QtTest>
 
 using namespace Qt::StringLiterals;
@@ -231,18 +232,21 @@ private slots:
         settings.passthrough = {u"*.bank.example"_s, u"example.test"_s};
         settings.bodyLimitMb = 250;
         settings.http2 = false;
-        settings.upstream = {true, u"proxy.test"_s, 1080, u"ada"_s, u"secret"_s, {u"localhost"_s, u"*.test"_s}};
+        settings.upstream = {true, true, u"proxy.test"_s, 1080, u"ada"_s, u"secret"_s, {u"localhost"_s, u"*.test"_s}};
         settings.browser = u"/usr/bin/chromium"_s;
         settings.ai = {true, 9876, u"0123456789abcdef"_s, true, false};
         SettingsDialog dialog(m_core.get(), settings);
         QCOMPARE(dialog.settings(), settings);
         dialog.settings().save();
         QCOMPARE(AppSettings::load(), settings);
+        dialog.findChild<QComboBox *>(u"upstreamKind"_s)->setCurrentIndex(0);
+        // Turned off, but not forgotten.
+        QVERIFY(!dialog.settings().upstream.on && dialog.settings().upstream.password == u"secret"_s);
+        dialog.findChild<QComboBox *>(u"upstreamKind"_s)->setCurrentIndex(1);
         dialog.findChild<QLineEdit *>(u"upstreamHost"_s)->clear();
         QVERIFY(!dialog.findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Save)->isEnabled());
         dialog.findChild<QComboBox *>(u"upstreamKind"_s)->setCurrentIndex(0);
         QVERIFY(dialog.findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Save)->isEnabled());
-        QCOMPARE(dialog.settings().upstream, UpstreamProxy());
         QCOMPARE(AppSettings().listeners, QStringList{u"127.0.0.1:8080"_s});
         QCOMPARE(AppSettings().bodyLimitMb, 100);
     }
@@ -274,6 +278,21 @@ private slots:
             QVERIFY(content.startsWith(start) && !content.contains("PRIVATE"));
         }
         QVERIFY(!m_core->exportCertificate(m_folder->filePath(u"missing/ca.pem"_s)).isEmpty());
+    }
+
+    void rulesAloneAreWorthSaving()
+    {
+        m_core->setScope({{true, true, u"a.test"_s, false}});
+        QStringList asked;
+        QTimer::singleShot(0, this, [&] {
+            auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+            asked << box->text();
+            box->button(QMessageBox::Cancel)->click();
+        });
+        m_window->close();
+        QCOMPARE(asked, QStringList{u"Save the project?"_s});
+        QVERIFY(m_window->isVisible());
+        m_core->setScope({});
     }
 
     void anAiCanBeLetIn()
@@ -322,6 +341,7 @@ private slots:
             AppSettings settings;
             settings.listeners = {u"127.0.0.1:8080"_s, u"0.0.0.0:8081"_s};
             settings.passthrough = {u"*.bank.example"_s};
+            settings.upstream.on = true;
             settings.upstream.host = u"proxy.example.com"_s;
             SettingsDialog dialog(m_core.get(), settings);
             dialog.show();

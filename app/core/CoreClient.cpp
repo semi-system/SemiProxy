@@ -635,9 +635,9 @@ void CoreClient::deleteAttack(quint64 id)
         emit storeProblem(error);
 }
 
-void CoreClient::orderResults(quint64 id, ResultOrder order, bool descending, const QString &words)
+void CoreClient::orderResults(quint64 id, ResultOrder order, int index, bool descending, const QString &words)
 {
-    d->core->attack_view(id, semi::ResultColumnItem(order), descending, text(words));
+    d->core->attack_view(id, semi::ResultColumnItem(order), quint32(index), descending, text(words));
 }
 
 qint64 CoreClient::resultCount(quint64 id) const
@@ -684,7 +684,7 @@ QString CoreClient::listen(const QStringList &addresses)
 
 void CoreClient::setServers(bool http2, const UpstreamProxy &upstream)
 {
-    d->core->set_servers(http2, {text(upstream.host), upstream.port, upstream.socks, text(upstream.user), text(upstream.password), list(upstream.except)});
+    d->core->set_servers(http2, {upstream.on ? text(upstream.host) : rust::String(), upstream.port, upstream.socks, text(upstream.user), text(upstream.password), list(upstream.except)});
 }
 
 QString CoreClient::setAiAccess(const AiAccess &access)

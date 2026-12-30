@@ -111,7 +111,10 @@ InterceptPage::InterceptPage(CoreClient *core, QWidget *parent)
     connect(m_forward, &QPushButton::clicked, this, &InterceptPage::forward);
     connect(m_drop, &QPushButton::clicked, this, &InterceptPage::drop);
     connect(m_toggle, &QPushButton::clicked, this, &InterceptPage::toggle);
-    connect(m_all, &QPushButton::clicked, m_core, &CoreClient::forwardAll);
+    connect(m_all, &QPushButton::clicked, this, [this] {
+        forwardEdits();
+        m_core->forwardAll();
+    });
     connect(m_emptyAction, &QPushButton::clicked, this, [this] {
         if (m_core->intercept().enabled)
             emit browserWanted();
@@ -177,6 +180,9 @@ void InterceptPage::toggle()
 {
     InterceptRules rules = m_core->intercept();
     rules.enabled = !rules.enabled;
+    // Turning it off lets everything go as it came.
+    if (!rules.enabled)
+        forwardEdits();
     m_core->setIntercept(rules);
 }
 
@@ -270,6 +276,22 @@ void InterceptPage::forward()
     m_answered.insert(m_id);
     m_id = 0;
     chooseNext();
+}
+
+// Whatever was changed goes on like that, also what is not shown now.
+void InterceptPage::forwardEdits()
+{
+    const QList<HeldMessage> held = m_core->held();
+    for (const HeldMessage &message : held) {
+        const quint64 id = message.id;
+        if (m_answered.contains(id) || (id != m_id && !m_drafts.contains(id)))
+            continue;
+        const QByteArray bytes = id == m_id ? m_pane->bytes() : m_drafts.value(id);
+        if (bytes == m_core->heldContent(id))
+            continue;
+        m_core->forward(id, bytes, m_wantResponse.contains(id));
+        m_answered.insert(id);
+    }
 }
 
 void InterceptPage::drop()

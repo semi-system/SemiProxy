@@ -33,6 +33,8 @@ private:
     void choose(const QModelIndex &index);
     void openMenu(const QPoint &place);
     void sendToRepeater();
+    void sendToIntruder();
+    Target target() const;
 
     CoreClient *m_core;
     quint64 m_id;

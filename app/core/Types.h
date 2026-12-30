@@ -96,9 +96,10 @@ struct ReplaceRule
     bool operator==(const ReplaceRule &) const = default;
 };
 
-// Another proxy on the way to the servers. There is none without a host.
+// Another proxy on the way to the servers.
 struct UpstreamProxy
 {
+    bool on = false; // or only remembered
     bool socks = false; // SOCKS5, and otherwise HTTP
     QString host;
     quint16 port = 8080;
@@ -207,7 +208,7 @@ struct AttackResult
 };
 
 // The same order as in the core.
-enum class ResultOrder { Number, Payload, Position, Status, Length, Duration, Error, Matches, Extracts };
+enum class ResultOrder { Number, Payload, Position, Status, Length, Duration, FirstByte, Error, Matches, Extracts };
 
 // The same order as in the core.
 enum class Codec { Url, UrlAll, Html, Base64, Hex, Gzip };

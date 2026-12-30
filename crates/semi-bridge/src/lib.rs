@@ -13,7 +13,7 @@ use semi_core::engine::{Engine, Event, MessageView, Table};
 use semi_core::filter::{Column, Filter, Sort};
 use semi_core::intruder::attack::Kind;
 use semi_core::intruder::lists;
-use semi_core::intruder::payloads::{PayloadSet, Source};
+use semi_core::intruder::payloads::PayloadSet;
 use semi_core::intruder::runner::{self, AttackInfo, Config, Phase, ResultColumn, ResultRow};
 use semi_core::intruder::template;
 use semi_core::proxy::intercept::{Held, InterceptConfig, Verdict};
@@ -330,6 +330,7 @@ mod ffi {
         Status,
         Length,
         Duration,
+        FirstByte,
         Error,
         Matches,
         Extracts,
@@ -454,7 +455,7 @@ mod ffi {
         fn attack_open(self: &Core, id: u64) -> Result<()>;
         fn attack_close(self: &Core, id: u64);
         fn attack_delete(self: &Core, id: u64) -> Result<()>;
-        fn attack_view(self: &Core, id: u64, column: ResultColumnItem, descending: bool, text: &str);
+        fn attack_view(self: &Core, id: u64, column: ResultColumnItem, index: u32, descending: bool, text: &str);
         fn attack_count(self: &Core, id: u64) -> u64;
         fn attack_page(self: &Core, id: u64, from: u64, count: u32) -> Vec<ResultItem>;
         fn load_result(self: &Core, id: u64, number: u64, response: bool) -> u64;
@@ -854,16 +855,18 @@ impl Core {
         guarded(|| self.0.attack_delete(id))
     }
 
-    fn attack_view(&self, id: u64, column: ResultColumnItem, descending: bool, text: &str) {
+    fn attack_view(&self, id: u64, column: ResultColumnItem, index: u32, descending: bool, text: &str) {
+        let index = usize::try_from(index).unwrap_or(0);
         let column = match column {
-            ResultColumnItem::Payload => ResultColumn::Payload,
+            ResultColumnItem::Payload => ResultColumn::Payload(index),
             ResultColumnItem::Position => ResultColumn::Position,
             ResultColumnItem::Status => ResultColumn::Status,
             ResultColumnItem::Length => ResultColumn::Length,
             ResultColumnItem::Duration => ResultColumn::Duration,
+            ResultColumnItem::FirstByte => ResultColumn::FirstByte,
             ResultColumnItem::Error => ResultColumn::Error,
-            ResultColumnItem::Matches => ResultColumn::Matches,
-            ResultColumnItem::Extracts => ResultColumn::Extracts,
+            ResultColumnItem::Matches => ResultColumn::Matches(index),
+            ResultColumnItem::Extracts => ResultColumn::Extracts(index),
             _ => ResultColumn::Number,
         };
         let _ = guard(|| self.0.attack_view(id, column, descending, text));
@@ -988,8 +991,7 @@ fn list_items(name: &str) -> Vec<String> {
 }
 
 fn intruder_config(target: TargetItem, request: &[u8]) -> String {
-    let nothing = PayloadSet::new(Source::List { items: Vec::new() });
-    Config::new(target_of(&target), template::auto_mark(request), Kind::Sniper, vec![nothing]).to_json()
+    Config::new(target_of(&target), template::auto_mark(request), Kind::Sniper, vec![PayloadSet::usual()]).to_json()
 }
 
 fn auto_mark(request: &[u8]) -> Vec<u8> {

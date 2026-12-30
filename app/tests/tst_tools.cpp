@@ -32,6 +32,9 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
+#include <QPointer>
+#include <QSignalSpy>
+#include <QTimer>
 #include <QtTest>
 
 using namespace Qt::StringLiterals;
@@ -306,6 +309,14 @@ private slots:
         QCOMPARE(dialog.target().url(), url);
         dialog.setHostText({});
         QVERIFY(!dialog.isComplete());
+        dialog.setHostText(u"example.com:8443"_s);
+        QVERIFY(dialog.isComplete());
+        QCOMPARE(dialog.target().port, 8443);
+        QCOMPARE(dialog.target().host, u"example.com"_s);
+        dialog.setHostText(u"example.com:port"_s);
+        QVERIFY(!dialog.isComplete());
+        dialog.setHostText(u"::1"_s);
+        QVERIFY(dialog.isComplete());
     }
 
     // Scope
@@ -407,6 +418,132 @@ private slots:
         m_core->newProject();
         QTRY_COMPARE(model->rowCount(), 0);
         QTRY_COMPARE(siteMap()->countText(), u"0"_s);
+    }
+
+    // What people lose is what they remember.
+
+    void hexShowsWhatIsSent()
+    {
+        turnOn();
+        const auto first = visit("/first"), second = visit("/second");
+        QTRY_COMPARE(m_core->held().size(), 2);
+        auto *pane = intercept()->findChild<MessagePane *>();
+        const QByteArray before = pane->bytes();
+        pane->setView(MessagePane::Hex);
+        QTest::mouseClick(button(intercept(), u"forward"_s), Qt::LeftButton);
+        QVERIFY(pane->bytes() != before);
+        QTest::mouseClick(button(intercept(), u"forward"_s), Qt::LeftButton);
+        QTRY_COMPARE(m_origin->received.size(), 2);
+        QVERIFY(m_origin->received[0].left(12) != m_origin->received[1].left(12));
+    }
+
+    void changesAreNotLostWhenAllGo_data()
+    {
+        QTest::addColumn<bool>("turnOff");
+        QTest::newRow("forward all") << false;
+        QTest::newRow("turn off") << true;
+    }
+
+    void changesAreNotLostWhenAllGo()
+    {
+        QFETCH(const bool, turnOff);
+        turnOn();
+        const auto first = visit("/first");
+        QTRY_COMPARE(m_core->held().size(), 1);
+        const auto second = visit("/second");
+        QTRY_COMPARE(m_core->held().size(), 2);
+        const auto type = [&] {
+            editor(intercept())->send(SCI_SETSEL, 5, 5);
+            editor(intercept())->send(SCI_REPLACESEL, 0, sptr_t("changed-"));
+        };
+        QTRY_VERIFY(editor(intercept())->bytes().startsWith("GET /first"));
+        type();
+        // The other one is not shown when it goes.
+        intercept()->findChild<QTableWidget *>()->selectRow(1);
+        QVERIFY(editor(intercept())->bytes().startsWith("GET /second"));
+        type();
+        intercept()->findChild<QTableWidget *>()->selectRow(0);
+        if (turnOff)
+            QTest::keyClick(m_window.get(), Qt::Key_T, Qt::ControlModifier);
+        else
+            named(intercept(), u"Forward all"_s)->click();
+        QTRY_COMPARE(m_origin->received.size(), 2);
+        for (const QByteArray &received : std::as_const(m_origin->received))
+            QVERIFY2(received.startsWith("GET /changed-"), received);
+    }
+
+    void whatIsTypedStaysWhenGoingBackAndForth()
+    {
+        RepeaterTab *tab = newTab("GET /one HTTP/1.1\r\n\r\n");
+        MessageEditor *request = tab->requestPane()->editor();
+        const auto type = [&](const char *text) {
+            request->send(SCI_SELECTALL);
+            request->send(SCI_REPLACESEL, 0, sptr_t(text));
+        };
+        const auto go = [&](const QString &name) { QTest::mouseClick(button(tab, name), Qt::LeftButton); };
+        sendAndWait(tab, 1);
+        type("GET /two HTTP/1.1\r\n\r\n");
+        go(u"send"_s);
+        // The next one is written while the answer is still on its way.
+        type("GET /three HTTP/1.1\r\n\r\n");
+        QTRY_COMPARE(tab->entryCount(), 2);
+        QCOMPARE(request->bytes(), "GET /three HTTP/1.1\r\n\r\n");
+        go(u"back"_s);
+        QTRY_VERIFY(request->bytes().startsWith("GET /one"));
+        go(u"forth"_s);
+        QTRY_VERIFY(request->bytes().startsWith("GET /two"));
+        go(u"forth"_s);
+        QTRY_VERIFY(request->bytes().startsWith("GET /three"));
+        type("GET /four HTTP/1.1\r\n\r\n");
+        go(u"back"_s);
+        QTRY_VERIFY(request->bytes().startsWith("GET /two"));
+        go(u"forth"_s);
+        QTRY_VERIFY(request->bytes().startsWith("GET /four"));
+    }
+
+    void anAnswerStandsBesideItsRequest()
+    {
+        RepeaterTab *tab = newTab("GET /one HTTP/1.1\r\n\r\n");
+        sendAndWait(tab, 1);
+        tab->requestPane()->editor()->send(SCI_SELECTALL);
+        tab->requestPane()->editor()->send(SCI_REPLACESEL, 0, sptr_t("GET /two HTTP/1.1\r\n\r\n"));
+        sendAndWait(tab, 2);
+        const QByteArray answer = std::exchange(m_origin->answer, {});
+        QTest::mouseClick(button(tab, u"send"_s), Qt::LeftButton);
+        QTRY_COMPARE(m_origin->received.size(), 3);
+        QTest::mouseClick(button(tab, u"back"_s), Qt::LeftButton);
+        QTRY_VERIFY(tab->requestPane()->editor()->bytes().startsWith("GET /one"));
+        tab->cancel();
+        QCOMPARE(tab->statusText(), u"Cancelled"_s);
+        m_origin->answer = answer;
+    }
+
+    void aDialogOutlivesItsProject()
+    {
+        RepeaterTab *tab = newTab("GET / HTTP/1.1\r\n\r\n");
+        const QPointer<RepeaterTab> kept(tab);
+        tab->setTarget({});
+        QTimer::singleShot(0, this, [&] { m_core->newProject(); });
+        // It asks where to, and another project comes meanwhile.
+        QTest::mouseClick(button(tab, u"send"_s), Qt::LeftButton);
+        QTRY_VERIFY(kept.isNull());
+        QVERIFY(!QApplication::activeModalWidget());
+
+        scope()->add({true, true, u"a.test"_s, false});
+        QTimer::singleShot(0, this, [&] { m_core->newProject(); });
+        emit scope()->findChild<RuleList *>()->editWanted(0);
+        QVERIFY(scope()->rules().isEmpty());
+    }
+
+    void theSiteMapOpensTheBrowserToo()
+    {
+        QSignalSpy wanted(siteMap(), &HistoryPage::browserWanted);
+        AppSettings settings = AppSettings::load();
+        settings.browser = u"/nowhere"_s;
+        m_window->applySettings(settings);
+        button(siteMap(), u"emptyAction"_s)->click();
+        QCOMPARE(wanted.size(), 1);
+        QVERIFY(!m_window->banners()->texts().isEmpty());
     }
 
     // Decoder

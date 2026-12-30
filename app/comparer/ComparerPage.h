@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QByteArray>
+#include <QPointer>
 #include <QWidget>
 
 class CompareWindow;
@@ -16,10 +17,12 @@ class ComparerPage : public QWidget
 
 public:
     explicit ComparerPage(CoreClient *core, QWidget *parent = nullptr);
+    ~ComparerPage() override;
 
     void add(const QByteArray &bytes);
     int count() const { return int(m_items.size()); }
     CompareWindow *compare(bool words);
+    void closeWindows();
 
 private:
     void remove();
@@ -35,6 +38,7 @@ private:
 
     CoreClient *m_core;
     QList<Item> m_items;
+    QList<QPointer<CompareWindow>> m_windows;
     int m_next = 1;
     QTableWidget *m_first, *m_second;
     QTableWidget *m_used; // where something was chosen last
