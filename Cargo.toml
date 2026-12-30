@@ -9,13 +9,20 @@ rust-version = "1.95"
 publish = false
 
 [workspace.dependencies]
+semi-core = { path = "crates/semi-core" }
 semi-http = { path = "crates/semi-http" }
+semi-testserver = { path = "crates/semi-testserver" }
 brotli = { version = "9", default-features = false, features = ["std"] }
 cxx = "=1.0.206"
 flate2 = "1"
+openssl = { version = "0.10.83", features = ["vendored"] }
+rustls-native-certs = "0.8"
 ruzstd = "0.9"
 serde = "1"
 serde_json = "1"
+tempfile = "3"
+tokio = { version = "1.55", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+tokio-openssl = "0.6.5"
 
 [workspace.lints.rust]
 unsafe_code = "deny"

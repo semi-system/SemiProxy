@@ -1,0 +1,15 @@
+[package]
+name = "semi-testserver"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+semi-http.workspace = true
+openssl.workspace = true
+tokio.workspace = true
+tokio-openssl.workspace = true

@@ -1,0 +1,19 @@
+[package]
+name = "semi-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+openssl.workspace = true
+tokio.workspace = true
+tokio-openssl.workspace = true
+rustls-native-certs.workspace = true
+
+[dev-dependencies]
+semi-testserver.workspace = true
+tempfile.workspace = true
