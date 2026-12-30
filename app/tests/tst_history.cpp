@@ -6,6 +6,7 @@
 #include "Tokens.h"
 
 #include <QElapsedTimer>
+#include <QHeaderView>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
@@ -53,6 +54,16 @@ private slots:
             names << model()->headerData(i, Qt::Horizontal).toString();
         QCOMPARE(names, QStringList({u"#"_s, u"Host"_s, u"Method"_s, u"URL"_s, u"Params"_s, u"Edited"_s, u"Status"_s, u"Length"_s, u"MIME"_s,
                                      u"Title"_s, u"Notes"_s, u"TLS"_s, u"IP"_s, u"Time"_s}));
+    }
+
+    // The arrow of the sorted column needs some of the room.
+    void headersFit()
+    {
+        const QHeaderView *header = table()->horizontalHeader();
+        for (int i = 0; i < model()->columnCount(); ++i) {
+            const int text = header->fontMetrics().horizontalAdvance(model()->headerData(i, Qt::Horizontal).toString());
+            QVERIFY2(header->sectionSize(i) >= text + 2 * 9 + 14, qPrintable(model()->headerData(i, Qt::Horizontal).toString()));
+        }
     }
 
     void cellsShowTheRow()

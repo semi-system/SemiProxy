@@ -219,6 +219,16 @@ void SemiStyle::drawControl(ControlElement element, const QStyleOption *option, 
         painter->restore();
         return;
     }
+    case CE_Header:
+        // The usual way makes room for the arrow in a place where it is not.
+        if (const auto *header = qstyleoption_cast<const QStyleOptionHeader *>(option)) {
+            QStyleOptionHeader part(*header);
+            drawControl(CE_HeaderSection, &part, painter, widget);
+            part.rect = option->rect.adjusted(9, 0, -9, 0);
+            drawControl(CE_HeaderLabel, &part, painter, widget);
+            return;
+        }
+        break;
     case CE_HeaderSection: {
         const QRect r = option->rect;
         painter->fillRect(r, hover ? between(t.raise, t.line, 0.6f) : t.raise);
@@ -495,8 +505,6 @@ QRect SemiStyle::subElementRect(SubElement element, const QStyleOption *option, 
         const auto *frame = qstyleoption_cast<const QStyleOptionFrame *>(option);
         return frame && frame->lineWidth == 0 ? option->rect : option->rect.adjusted(6, 1, -6, -1);
     }
-    if (element == SE_HeaderLabel)
-        return option->rect.adjusted(9, 0, -9, 0);
     // In line with the tabs, whatever its own height.
     if (element == SE_TabWidgetRightCorner) {
         if (const auto *frame = qstyleoption_cast<const QStyleOptionTabWidgetFrame *>(option)) {

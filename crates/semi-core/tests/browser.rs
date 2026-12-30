@@ -17,6 +17,7 @@ fn arguments_are_exact() {
             "--proxy-server=http://127.0.0.1:8080",
             "--proxy-bypass-list=<-loopback>",
             "--ignore-certificate-errors-spki-list=HASH=",
+            "--test-type",
             "--disable-quic",
             "--no-first-run",
             "--no-default-browser-check",

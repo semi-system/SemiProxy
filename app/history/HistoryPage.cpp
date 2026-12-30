@@ -240,7 +240,7 @@ void HistoryPage::makeTable()
     header->setHighlightSections(false);
     header->setSectionsMovable(true);
     header->setMinimumSectionSize(36);
-    const QList<int> widths{58, 190, 70, 290, 70, 64, 66, 74, 64, 130, 110, 68, 96, 74};
+    const QList<int> widths{58, 175, 84, 262, 82, 78, 78, 84, 74, 112, 96, 72, 96, 74};
     for (int i = 0; i < HistoryModel::Columns; ++i)
         header->resizeSection(i, widths[i]);
     header->restoreState(QSettings().value(u"history/columns"_s).toByteArray());

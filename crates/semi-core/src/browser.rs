@@ -82,6 +82,8 @@ pub fn arguments(proxy: SocketAddr, profile: &Path, spki: &str) -> Vec<OsString>
         "--proxy-bypass-list=<-loopback>".into(),
         // It accepts our authority, although it is not installed anywhere.
         format!("--ignore-certificate-errors-spki-list={spki}").into(),
+        // Without it a bar warns of the line above in every window.
+        "--test-type".into(),
         "--disable-quic".into(),
     ];
     // Nothing that the user has not asked for should fill the history.

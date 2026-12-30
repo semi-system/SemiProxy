@@ -8,9 +8,9 @@ use std::time::{Duration, Instant};
 
 use common::{Setup, expect, read};
 use openssl::ssl::{SslConnector, SslMethod, SslVerifyMode};
-use semi_core::store::State;
+use semi_core::store::{Side, State};
 use semi_testserver::{Script, TestServer, TlsOptions};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio_openssl::SslStream;
 
@@ -80,4 +80,27 @@ async fn many_connections_at_once_lose_nothing() {
         let row = setup.row_when(id, State::Done).await;
         assert_eq!((row.status, row.length), (Some(200), 2));
     }
+}
+
+/// More than is kept of a body, and much more than may wait to be written.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_large_download_is_passed_on_whole() {
+    const SIZE: usize = 150 << 20;
+    let setup = Setup::new().await;
+    let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {SIZE}\r\n\r\n").into_bytes();
+    let body = (0..SIZE).map(|i| (i / 1000) as u8);
+    let answer: Vec<u8> = head.iter().copied().chain(body).collect();
+    let server = TestServer::plain(Script::Reply(answer.clone())).await;
+    let mut client = setup.client().await;
+    client.write_all(format!("GET http://{}/ HTTP/1.1\r\n\r\n", server.addr()).as_bytes()).await.unwrap();
+    let begun = Instant::now();
+    let mut got = vec![0; answer.len()];
+    tokio::time::timeout(Duration::from_secs(60), client.read_exact(&mut got)).await.expect("in time").unwrap();
+    println!("{} MB in {:?}", SIZE >> 20, begun.elapsed());
+    assert!(got == answer, "the bytes differ");
+    let row = setup.row_when(1, State::Done).await;
+    assert_eq!(row.length, SIZE as u64);
+    let kept = setup.message(1, Side::Response);
+    assert_eq!((kept.body.len(), kept.cut), (100 << 20, true));
+    assert!(kept.body[..] == answer[head.len()..head.len() + (100 << 20)]);
 }
