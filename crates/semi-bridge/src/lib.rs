@@ -20,6 +20,7 @@ mod ffi {
         method: String,
         target: String,
         url: String,
+        params: bool,
         edited: bool,
         /// 0 without a response.
         status: u16,
@@ -50,6 +51,7 @@ mod ffi {
         Host,
         Method,
         Url,
+        Params,
         Edited,
         Status,
         Length,
@@ -126,6 +128,8 @@ mod ffi {
         fn poll(self: &Core) -> Vec<EventItem>;
         fn set_view(self: &Core, filter: FilterItem);
         fn page(self: &Core, from: u64, count: u32) -> Vec<RowItem>;
+        /// How many rows there are without a filter.
+        fn total(self: &Core) -> u64;
         /// -1 if the row is not in the view.
         fn position(self: &Core, id: u64) -> i64;
         fn load_message(self: &Core, id: u64, response: bool) -> u64;
@@ -141,6 +145,7 @@ mod ffi {
         fn project_path(self: &Core) -> String;
         fn is_temporary(self: &Core) -> bool;
         fn leftovers(self: &Core) -> Vec<String>;
+        fn discard_leftovers(self: &Core);
         fn export_certificate(self: &Core, path: &str) -> Result<()>;
         /// The first browser that is found if the path is empty.
         fn open_browser(self: &Core, path: &str) -> Result<()>;
@@ -201,6 +206,7 @@ impl Core {
             ColumnItem::Host => Column::Host,
             ColumnItem::Method => Column::Method,
             ColumnItem::Url => Column::Url,
+            ColumnItem::Params => Column::Params,
             ColumnItem::Edited => Column::Edited,
             ColumnItem::Status => Column::Status,
             ColumnItem::Length => Column::Length,
@@ -219,6 +225,10 @@ impl Core {
 
     fn page(&self, from: u64, count: u32) -> Vec<RowItem> {
         guard(|| self.0.page(from, count).into_iter().map(row_item).collect()).unwrap_or_default()
+    }
+
+    fn total(&self) -> u64 {
+        guard(|| self.0.store().count()).unwrap_or(0)
     }
 
     fn position(&self, id: u64) -> i64 {
@@ -281,6 +291,10 @@ impl Core {
         guard(|| self.0.leftovers().iter().map(|path| path.to_string_lossy().into_owned()).collect()).unwrap_or_default()
     }
 
+    fn discard_leftovers(&self) {
+        let _ = guard(|| self.0.discard_leftovers());
+    }
+
     fn export_certificate(&self, path: &str) -> Result<(), String> {
         guarded(|| self.0.export_certificate(Path::new(path)))
     }
@@ -301,6 +315,7 @@ fn row_item(row: Row) -> RowItem {
         host: row.host,
         method: row.method,
         target: row.target,
+        params: row.params,
         edited: row.edited,
         status: row.status.unwrap_or(0),
         length: row.length,

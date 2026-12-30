@@ -12,6 +12,7 @@ struct HistoryRow
 
     quint64 id = 0;
     QString host, method, target, url;
+    bool params = false; // whether it has a query or a body
     bool edited = false;
     int status = 0; // 0 without a response
     quint64 length = 0;
@@ -45,7 +46,7 @@ struct Browser
 };
 
 // The same order as in the core.
-enum class SortBy { Id, Host, Method, Url, Edited, Status, Length, Mime, Title, Notes, Tls, Ip, Time };
+enum class SortBy { Id, Host, Method, Url, Params, Edited, Status, Length, Mime, Title, Notes, Tls, Ip, Time };
 
 struct HistoryFilter
 {

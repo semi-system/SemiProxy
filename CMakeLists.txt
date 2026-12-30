@@ -80,9 +80,13 @@ qt_add_library(app_editor STATIC app/editor/MessageEditor.cpp app/editor/Message
 target_include_directories(app_editor PUBLIC app/editor app/core)
 target_link_libraries(app_editor PUBLIC app_theme scintilla)
 
+qt_add_library(app_history STATIC app/history/HistoryModel.cpp app/history/HistoryModel.h app/history/HistoryPage.cpp app/history/HistoryPage.h)
+target_include_directories(app_history PUBLIC app/history)
+target_link_libraries(app_history PUBLIC app_editor app_core)
+
 qt_add_library(app_shell STATIC app/shell/MainWindow.cpp app/shell/MainWindow.h)
 target_include_directories(app_shell PUBLIC app/shell)
-target_link_libraries(app_shell PUBLIC app_theme app_core)
+target_link_libraries(app_shell PUBLIC app_history)
 
 qt_add_executable(semiproxy WIN32 app/main.cpp)
 target_link_libraries(semiproxy PRIVATE app_shell)
@@ -101,6 +105,7 @@ app_test(tst_smoke semi_bridge_cxx)
 app_test(tst_core app_core Qt6::Network)
 app_test(tst_theme app_shell)
 app_test(tst_editor app_editor)
+app_test(tst_history app_history)
 # The application itself, from the command line to the first picture of its window.
-add_test(NAME starts COMMAND semiproxy --data "${CMAKE_BINARY_DIR}/started" --screenshot "${CMAKE_BINARY_DIR}/started.png")
+add_test(NAME starts COMMAND semiproxy --demo 200 --data "${CMAKE_BINARY_DIR}/started" --screenshot "${CMAKE_BINARY_DIR}/started.png")
 set_tests_properties(starts PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_FORCE_STDERR_LOGGING=1;LSAN_OPTIONS=suppressions=${CMAKE_SOURCE_DIR}/tools/lsan.supp" TIMEOUT 30)

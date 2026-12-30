@@ -1,0 +1,76 @@
+#pragma once
+
+#include "Types.h"
+
+#include <QWidget>
+
+class CoreClient;
+class HistoryModel;
+class MessagePane;
+class QLabel;
+class QLineEdit;
+class QMenu;
+class QPushButton;
+class QSplitter;
+class QStackedWidget;
+class HistoryTable;
+class QTabWidget;
+class QTimer;
+
+// Everything that went through the proxy, and the two messages of the chosen row.
+class HistoryPage : public QWidget
+{
+    Q_OBJECT
+
+public:
+    enum MessageLayout { SideBySide, Stacked, Tabs };
+
+    explicit HistoryPage(CoreClient *core, QWidget *parent = nullptr);
+    ~HistoryPage() override;
+
+    quint64 currentId() const { return m_id; } // 0 without a selection
+    void annotateCurrent(const QString &notes, int color);
+
+    MessageLayout messageLayout() const { return m_layout; }
+    void setMessageLayout(MessageLayout layout);
+
+    QString countText() const;
+    QString problemText() const;
+    // What stands there in place of the table, or nothing.
+    QString emptyText() const;
+
+signals:
+    void browserWanted();
+
+private:
+    void makeBar();
+    void makeTable();
+    void applyFilter();
+    void clearFilter();
+    void showCount();
+    void rememberView();
+    void restoreView();
+    void choose(const QModelIndex &index);
+    void loadMessages();
+    void openMenu(const QPoint &place);
+    void editNotes();
+
+    CoreClient *m_core;
+    HistoryModel *m_model;
+    HistoryTable *m_table;
+    MessagePane *m_request, *m_response;
+    QSplitter *m_split, *m_messages;
+    QTabWidget *m_tabs;
+    QStackedWidget *m_stack;
+    QWidget *m_bar;
+    QLineEdit *m_text;
+    QPushButton *m_regex, *m_bodies, *m_statuses, *m_mimes, *m_emptyAction;
+    QLabel *m_count, *m_problem, *m_emptyText;
+    QTimer *m_typing, *m_reload;
+    MessageLayout m_layout = SideBySide;
+    quint64 m_id = 0;
+    quint64 m_top = 0;       // the first row that can be seen, while the rows change
+    bool m_atEnd = false;
+    bool m_newOrder = false; // the user has asked for other rows or another order
+    quint64 m_requestLoad = 0, m_responseLoad = 0;
+};

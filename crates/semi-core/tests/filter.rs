@@ -143,7 +143,9 @@ async fn sorting_is_stable_by_id() {
     assert_eq!(sorted(Column::Status, false), [4, 2, 3, 1]);
     assert_eq!(sorted(Column::Url, false), [4, 3, 1, 2]);
     assert_eq!(sorted(Column::Method, true), [3, 1, 2, 4]);
-    for column in [Column::Edited, Column::Length, Column::Mime, Column::Title, Column::Notes, Column::Tls, Column::Ip, Column::Time] {
+    for column in
+        [Column::Params, Column::Edited, Column::Length, Column::Mime, Column::Title, Column::Notes, Column::Tls, Column::Ip, Column::Time]
+    {
         assert_eq!(sorted(column, false).len(), 4, "{column:?}");
     }
 }

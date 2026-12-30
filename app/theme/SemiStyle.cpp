@@ -167,6 +167,8 @@ void SemiStyle::drawPrimitive(PrimitiveElement element, const QStyleOption *opti
     case PE_IndicatorSpinUp:
         arrow(painter, QRectF(option->rect).center(), element == PE_IndicatorArrowDown || element == PE_IndicatorSpinDown, enabled ? t.dim : t.line);
         return;
+    case PE_IndicatorHeaderArrow:
+        return; // It is drawn together with the text, which has to make room for it.
     case PE_FrameTabBarBase:
         // Below all of it, and not only below the tabs.
         painter->fillRect(QRect(option->rect.left(), option->rect.bottom(), option->rect.width(), 1), t.line);
@@ -232,7 +234,11 @@ void SemiStyle::drawControl(ControlElement element, const QStyleOption *option, 
         if (const auto *header = qstyleoption_cast<const QStyleOptionHeader *>(option)) {
             painter->save();
             painter->setPen(header->sortIndicator == QStyleOptionHeader::None ? t.dim : t.ink);
-            const QRect r = option->rect;
+            QRect r = option->rect;
+            if (header->sortIndicator != QStyleOptionHeader::None) {
+                arrow(painter, QPointF(r.right() - 4, r.center().y() + 0.5), header->sortIndicator == QStyleOptionHeader::SortUp, t.accent);
+                r.adjust(0, 0, -14, 0);
+            }
             painter->drawText(r, int(header->textAlignment) | Qt::TextSingleLine,
                               option->fontMetrics.elidedText(header->text, Qt::ElideRight, r.width()));
             painter->restore();
@@ -489,6 +495,8 @@ QRect SemiStyle::subElementRect(SubElement element, const QStyleOption *option, 
         const auto *frame = qstyleoption_cast<const QStyleOptionFrame *>(option);
         return frame && frame->lineWidth == 0 ? option->rect : option->rect.adjusted(6, 1, -6, -1);
     }
+    if (element == SE_HeaderLabel)
+        return option->rect.adjusted(9, 0, -9, 0);
     // In line with the tabs, whatever its own height.
     if (element == SE_TabWidgetRightCorner) {
         if (const auto *frame = qstyleoption_cast<const QStyleOptionTabWidgetFrame *>(option)) {

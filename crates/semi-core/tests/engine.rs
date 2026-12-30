@@ -321,14 +321,24 @@ fn stopping_saves_everything() {
 fn what_a_crash_has_left_is_offered() {
     let setup = setup();
     assert!(setup.engine.leftovers().is_empty());
-    let left = setup.folder.path().join("temporary").join("temporary-1-1.semi");
-    let store = Store::create_temp(setup.folder.path()).unwrap();
-    setup.runtime.block_on(sample::fill(&store, 5));
-    store.save_as(&left).unwrap();
-    drop(store);
+    let left = left_behind(&setup, "temporary-1-1.semi");
     assert_eq!(setup.engine.leftovers(), std::slice::from_ref(&left));
     assert_eq!(opened(&setup, setup.engine.recover(&left)), Ok((left, true)));
     setup.wait_for_count(5);
+    // Who does not want it back does not see it again.
+    let other = left_behind(&setup, "temporary-2-1.semi");
+    assert_eq!(setup.engine.leftovers(), std::slice::from_ref(&other));
+    setup.engine.discard_leftovers();
+    assert!(setup.engine.leftovers().is_empty() && !other.exists());
+    assert_eq!(setup.engine.page(0, 10).len(), 5);
+}
+
+fn left_behind(setup: &Setup, name: &str) -> std::path::PathBuf {
+    let path = setup.folder.path().join("temporary").join(name);
+    let store = Store::create_temp(setup.folder.path()).unwrap();
+    setup.runtime.block_on(sample::fill(&store, 5));
+    store.save_as(&path).unwrap();
+    path
 }
 
 #[test]

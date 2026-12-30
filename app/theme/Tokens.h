@@ -22,6 +22,8 @@ struct Tokens
 };
 
 const Tokens &tokens();
+// Behind rows that somebody has marked: red, orange, yellow, green, cyan, blue, pink and gray, from 1 on.
+QColor highlight(int color);
 Theme currentTheme();
 void applyTheme(QApplication &app, Theme theme);
 

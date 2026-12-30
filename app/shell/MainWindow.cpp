@@ -1,5 +1,7 @@
 #include "MainWindow.h"
 
+#include "CoreClient.h"
+#include "HistoryPage.h"
 #include "Tokens.h"
 
 #include <QActionGroup>
@@ -19,7 +21,8 @@ static QWidget *notYet()
     return label;
 }
 
-MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_tabs(new QTabWidget), m_proxyTabs(new QTabWidget)
+MainWindow::MainWindow(CoreClient *core, QWidget *parent)
+    : QMainWindow(parent), m_core(core), m_tabs(new QTabWidget), m_proxyTabs(new QTabWidget)
 {
     setWindowTitle(QApplication::applicationName());
     resize(1440, 860);
@@ -39,6 +42,10 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_tabs(new QTabWi
     m_tabs->setCornerWidget(settings);
     setCentralWidget(m_tabs);
 
+    if (core) {
+        m_history = new HistoryPage(core);
+        setProxyPage(HttpHistory, m_history);
+    }
     makeMenus();
 }
 

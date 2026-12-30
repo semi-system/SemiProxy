@@ -42,6 +42,7 @@ static HistoryRow historyRow(const semi::RowItem &item)
     row.method = text(item.method);
     row.target = text(item.target);
     row.url = text(item.url);
+    row.params = item.params;
     row.edited = item.edited;
     row.status = item.status;
     row.length = item.length;
@@ -122,9 +123,15 @@ void CoreClient::fetch()
             emit messageReady(item.number, item.response, {bytes(item.head), bytes(item.body), bytes(item.pretty), text(item.text)});
             break;
         case semi::EventKind::ProjectOpened:
+            if (m_opening.remove(item.number)) {
+                m_count = 0;
+                emit viewChanged(0);
+                emit projectChanged();
+            }
             emit projectOpened(item.number, text(item.text), item.temporary);
             break;
         case semi::EventKind::Failed:
+            m_opening.remove(item.number);
             emit failed(item.number, text(item.text));
             break;
         }
@@ -143,6 +150,11 @@ void CoreClient::setView(const HistoryFilter &filter)
 {
     d->core->set_view({text(filter.text), filter.regex, filter.bodies, filter.statuses, filter.mimes, semi::ColumnItem(filter.sortBy),
                        filter.descending});
+}
+
+qint64 CoreClient::total() const
+{
+    return qint64(d->core->total());
 }
 
 QList<HistoryRow> CoreClient::page(qint64 from, int count) const
@@ -190,19 +202,25 @@ void CoreClient::setBodyLimit(quint64 bytes)
     d->core->set_body_limit(bytes);
 }
 
+quint64 CoreClient::opening(quint64 request)
+{
+    m_opening.insert(request);
+    return request;
+}
+
 quint64 CoreClient::newProject()
 {
-    return d->core->new_project();
+    return opening(d->core->new_project());
 }
 
 quint64 CoreClient::openProject(const QString &path)
 {
-    return d->core->open_project(text(path));
+    return opening(d->core->open_project(text(path)));
 }
 
 quint64 CoreClient::recover(const QString &path)
 {
-    return d->core->recover(text(path));
+    return opening(d->core->recover(text(path)));
 }
 
 quint64 CoreClient::saveAs(const QString &path)
@@ -226,6 +244,11 @@ QStringList CoreClient::leftovers() const
     for (const rust::String &path : d->core->leftovers())
         paths << text(path);
     return paths;
+}
+
+void CoreClient::discardLeftovers()
+{
+    d->core->discard_leftovers();
 }
 
 QString CoreClient::exportCertificate(const QString &path) const

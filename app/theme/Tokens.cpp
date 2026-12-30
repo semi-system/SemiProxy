@@ -70,6 +70,15 @@ const Tokens &tokens()
     return current;
 }
 
+QColor highlight(int color)
+{
+    static const QRgb colors[] = {0xe5484d, 0xf0801e, 0xe5c100, 0x30a46c, 0x12a5b8, 0x3e7bfa, 0xe0569f, 0x8b8f98};
+    const QColor strong = QColor::fromRgb(colors[std::clamp(color, 1, 8) - 1]);
+    const QColor &panel = current.panel;
+    const auto mix = [](int a, int b) { return (a * 7 + b * 3) / 10; }; // Text has to stay readable.
+    return QColor(mix(panel.red(), strong.red()), mix(panel.green(), strong.green()), mix(panel.blue(), strong.blue()));
+}
+
 Theme currentTheme()
 {
     return currentName;

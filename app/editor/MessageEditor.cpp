@@ -69,6 +69,7 @@ void MessageEditor::applyColors()
     send(SCI_STYLESETFORE, String, bgr(t.str));
     send(SCI_STYLESETFORE, Number, bgr(t.num));
     send(SCI_STYLESETFORE, STYLE_LINENUMBER, bgr(t.dim));
+    send(SCI_STYLESETBACK, STYLE_LINENUMBER, bgr(t.panel)); // It is gray after clearing.
     send(SCI_STYLESETFORE, STYLE_CONTROLCHAR, bgr(t.dim));
     for (const int element : {SC_ELEMENT_SELECTION_BACK, SC_ELEMENT_SELECTION_INACTIVE_BACK, SC_ELEMENT_SELECTION_ADDITIONAL_BACK})
         send(SCI_SETELEMENTCOLOUR, element, opaque(t.sel));

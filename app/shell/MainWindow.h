@@ -2,6 +2,8 @@
 
 #include <QMainWindow>
 
+class CoreClient;
+class HistoryPage;
 class QTabWidget;
 
 class MainWindow : public QMainWindow
@@ -13,7 +15,8 @@ public:
     enum Tab { Target, Proxy, Intruder, Repeater, Decoder, Comparer };
     enum ProxyTab { Intercept, HttpHistory, WebSocketsHistory, MatchAndReplace };
 
-    explicit MainWindow(QWidget *parent = nullptr);
+    // Without a core there is only the frame.
+    explicit MainWindow(CoreClient *core = nullptr, QWidget *parent = nullptr);
 
     void setProxyPage(ProxyTab tab, QWidget *page);
     void showTab(Tab tab);
@@ -23,6 +26,8 @@ public:
 private:
     void makeMenus();
 
+    CoreClient *m_core;
+    HistoryPage *m_history = nullptr;
     QTabWidget *m_tabs;
     QTabWidget *m_proxyTabs;
 };

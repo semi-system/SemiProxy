@@ -233,6 +233,14 @@ impl Engine {
         Store::leftovers(&self.shared.folder.join("temporary"))
     }
 
+    /// Deletes them.
+    pub fn discard_leftovers(&self) {
+        for path in self.leftovers() {
+            // Closing a temporary project is what deletes it.
+            drop(Store::recover(&path));
+        }
+    }
+
     /// As PEM or as DER, by the end of the name. Never with the key.
     pub fn export_certificate(&self, path: &Path) -> std::io::Result<()> {
         let pem = path.extension().is_some_and(|end| end.eq_ignore_ascii_case("pem"));

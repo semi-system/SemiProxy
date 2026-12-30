@@ -64,6 +64,7 @@ async fn comes_back_after_reopening() {
     assert_eq!(store.message(first, Side::Request).unwrap(), Message { head: start("/a?b").head, body: b"a=1".to_vec(), cut: false });
     assert_eq!(store.message(first, Side::Response).unwrap(), Message { head: HEAD.to_vec(), body: PAGE.to_vec(), cut: false });
     assert_eq!(store.setting("key").as_deref(), Some("value"));
+    assert_eq!(store.count(), 2);
     assert!(exchange(&store, "/d").await > second);
 }
 
@@ -209,6 +210,28 @@ async fn what_a_crash_has_left_can_be_recovered() {
     assert_eq!(store.rows(&[id]).unwrap()[0].state, State::Aborted);
     drop(store);
     assert!(Store::leftovers(copy.path()).is_empty());
+}
+
+#[tokio::test]
+async fn knows_which_requests_have_parameters() {
+    let folder = tempfile::tempdir().unwrap();
+    let store = Store::create_temp(folder.path()).unwrap();
+    let head =
+        |line: &str, header: &str| Start { target: line.into(), head: format!("GET {line} HTTP/1.1\r\n{header}\r\n").into(), ..start("/") };
+    let given = [
+        (head("/", ""), false),
+        (head("/?a", ""), true),
+        (head("/", "Content-Length: 0\r\n"), false),
+        (head("/", "Content-Length: 3\r\n"), true),
+        (head("/", "Transfer-Encoding: chunked\r\n"), true),
+    ];
+    assert_eq!(store.count(), 0);
+    for (start, expected) in given {
+        let id = store.begin(start.clone()).await;
+        store.flush().await;
+        assert_eq!(store.rows(&[id]).unwrap()[0].params, expected, "{start:?}");
+    }
+    assert_eq!(store.count(), 5);
 }
 
 #[test]

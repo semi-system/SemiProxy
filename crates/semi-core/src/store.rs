@@ -13,7 +13,7 @@ use std::thread::JoinHandle;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
-use semi_http::{decode_body, parse_head};
+use semi_http::{Framing, decode_body, parse_head, request_framing};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
 
 const APPLICATION_ID: u32 = 0x536d_5078;
@@ -28,7 +28,7 @@ const TITLE_WITHIN: usize = 64 * 1024;
 const SCHEMA: &str = "
 CREATE TABLE exchange(
     id INTEGER PRIMARY KEY, host TEXT NOT NULL, port INTEGER NOT NULL, tls INTEGER NOT NULL, method TEXT NOT NULL,
-    target TEXT NOT NULL, edited INTEGER NOT NULL DEFAULT 0, status INTEGER, length INTEGER NOT NULL DEFAULT 0,
+    target TEXT NOT NULL, params INTEGER NOT NULL, edited INTEGER NOT NULL DEFAULT 0, status INTEGER, length INTEGER NOT NULL DEFAULT 0,
     mime TEXT NOT NULL DEFAULT '', title TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '', color INTEGER NOT NULL DEFAULT 0,
     tls_version TEXT NOT NULL DEFAULT '', ip TEXT NOT NULL DEFAULT '', started_ms INTEGER NOT NULL, duration_ms INTEGER,
     state INTEGER NOT NULL DEFAULT 0, error TEXT, verify_error TEXT,
@@ -83,6 +83,8 @@ pub struct Row {
     pub tls: bool,
     pub method: String,
     pub target: String,
+    /// Whether the request has a query or a body.
+    pub params: bool,
     pub edited: bool,
     pub status: Option<u16>,
     /// Of the body of the response as it was sent, also if not all of it is kept.
@@ -169,6 +171,7 @@ pub struct Store {
     jobs: mpsc::Sender<(Job, Option<OwnedSemaphorePermit>)>,
     waiting: Arc<Semaphore>,
     next: AtomicU64,
+    count: AtomicU64,
     /// Gives its connection back at the end.
     writer: Option<JoinHandle<Connection>>,
 }
@@ -239,7 +242,8 @@ impl Store {
     }
 
     fn start(path: PathBuf, lock: Lock, connection: Connection, temporary: bool) -> Result<Store, StoreError> {
-        let last: i64 = connection.query_row("SELECT coalesce(max(id), 0) FROM exchange", [], |row| row.get(0))?;
+        let (last, count): (i64, i64) =
+            connection.query_row("SELECT coalesce(max(id), 0), count(*) FROM exchange", [], |row| Ok((row.get(0)?, row.get(1)?)))?;
         let reader = connect_reader(&path)?;
         let shared = Arc::new(Shared {
             place: Mutex::new(Place { path, temporary, reader, lock }),
@@ -258,6 +262,7 @@ impl Store {
             jobs,
             waiting: Arc::new(Semaphore::new(MAX_WAITING as usize)),
             next: AtomicU64::new(last.cast_unsigned() + 1),
+            count: AtomicU64::new(count.cast_unsigned()),
             writer: Some(writer),
         })
     }
@@ -296,8 +301,14 @@ impl Store {
         result.recv().unwrap_or_else(|_| Err(StoreError::Io("The project is closed".into())))
     }
 
+    /// How many rows there are, also those that are not written yet.
+    pub fn count(&self) -> u64 {
+        self.count.load(Ordering::Relaxed)
+    }
+
     pub async fn begin(&self, start: Start) -> u64 {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
+        self.count.fetch_add(1, Ordering::Relaxed);
         self.queue(start.head.len(), Job::Begin(id, start)).await;
         id
     }
@@ -339,7 +350,7 @@ impl Store {
         let place = locked(&self.shared.place);
         let mut statement = place.reader.prepare_cached(
             "SELECT id, host, port, tls, method, target, edited, status, length, mime, title, notes, color, tls_version, ip,
-                    started_ms, duration_ms, state, error FROM exchange WHERE id = ?1",
+                    started_ms, duration_ms, state, error, params FROM exchange WHERE id = ?1",
         )?;
         let mut rows = Vec::with_capacity(ids.len());
         for id in ids {
@@ -503,6 +514,7 @@ fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
             _ => State::Failed,
         },
         error: row.get(18)?,
+        params: row.get(19)?,
     })
 }
 
@@ -605,10 +617,12 @@ impl Writer {
         match job {
             Job::Begin(id, start) => {
                 self.live.insert(id, Live::default());
+                let framing = parse_head(&start.head).ok().flatten().map(|head| request_framing(&head));
+                let params = start.target.contains('?') || !matches!(framing, None | Some(Ok(Framing::Empty | Framing::Length(0))));
                 self.connection
                     .prepare_cached(
-                        "INSERT INTO exchange(id, host, port, tls, method, target, started_ms, request_head)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                        "INSERT INTO exchange(id, host, port, tls, method, target, started_ms, request_head, params)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                     )?
                     .execute(params![
                         id.cast_signed(),
@@ -618,7 +632,8 @@ impl Writer {
                         start.method,
                         start.target,
                         start.started_ms,
-                        start.head
+                        start.head,
+                        params
                     ])?;
                 self.changed.insert(id);
             }
