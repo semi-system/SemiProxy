@@ -24,6 +24,8 @@ pub const DEFAULT_BODY_LIMIT: u64 = 100 << 20;
 /// How much may wait to be written, in KiB. The proxy slows down then, and does not fill the memory.
 const MAX_WAITING: u32 = 64 * 1024;
 const MAX_BATCH: usize = 1000;
+/// And not more than this at once, in KiB: a crash takes what is not written yet with it.
+const MAX_BATCH_KIB: usize = 8 * 1024;
 /// How long nothing may fail before a problem counts as solved.
 const SETTLED: Duration = Duration::from_millis(500);
 /// How far into a page its title is looked for.
@@ -750,12 +752,17 @@ impl Writer {
             let mut after = None;
             let mut result = self.connection.execute_batch("BEGIN").map_err(StoreError::from);
             // All that has piled up goes into one transaction, which is what makes it fast.
+            let mut size = 0;
             for _ in 0..MAX_BATCH {
+                if size > MAX_BATCH_KIB {
+                    break;
+                }
                 let Some((job, permit)) = next.take().or_else(|| queue.try_recv().ok()) else { break };
                 if matches!(job, Job::SaveAs(..) | Job::Flush(_) | Job::Close) {
                     after = Some(job);
                     break;
                 }
+                size += permit.as_ref().map_or(0, OwnedSemaphorePermit::num_permits);
                 if let Err(error) = self.write(job) {
                     result = result.and(Err(error));
                 }
