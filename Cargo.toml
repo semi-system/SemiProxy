@@ -16,6 +16,7 @@ brotli = { version = "9", default-features = false, features = ["std"] }
 cxx = "=1.0.206"
 flate2 = "1"
 openssl = { version = "0.10.83", features = ["vendored"] }
+regex = "1"
 rusqlite = { version = "0.44", features = ["bundled"] }
 rustls-native-certs = "0.8"
 ruzstd = "0.9"

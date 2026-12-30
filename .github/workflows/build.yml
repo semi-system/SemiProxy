@@ -2,7 +2,7 @@ name: build
 
 on:
   pull_request:
-  # Pull requests can only use what was cached here, and not what others have cached.
+  # What is cached here can be used by every pull request.
   push:
     branches: [main]
   workflow_dispatch:
@@ -72,7 +72,7 @@ jobs:
           cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Keep Rust builds
-        if: github.ref == 'refs/heads/main' && steps.rust.outputs.cache-hit != 'true'
+        if: steps.rust.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: |
@@ -158,7 +158,7 @@ jobs:
           cmake --build out
 
       - name: Keep Rust builds
-        if: github.ref == 'refs/heads/main' && steps.rust.outputs.cache-hit != 'true'
+        if: steps.rust.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: |

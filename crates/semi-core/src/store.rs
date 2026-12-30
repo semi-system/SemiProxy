@@ -99,6 +99,21 @@ pub struct Row {
     pub error: Option<String>,
 }
 
+impl Row {
+    pub fn url(&self) -> String {
+        url(self.tls, &self.host, self.port, &self.target)
+    }
+}
+
+/// The address as a browser shows it.
+pub(crate) fn url(tls: bool, host: &str, port: u16, target: &str) -> String {
+    let (scheme, usual) = if tls { ("https", 443) } else { ("http", 80) };
+    let host = if host.contains(':') { format!("[{host}]") } else { host.to_owned() };
+    let port = if port == usual { String::new() } else { format!(":{port}") };
+    // The target of CONNECT already is a host and a port.
+    if target.starts_with('/') { format!("{scheme}://{host}{port}{target}") } else { format!("{scheme}://{host}{port}/") }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Message {
     pub head: Vec<u8>,
