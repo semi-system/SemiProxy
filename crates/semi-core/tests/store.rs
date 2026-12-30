@@ -338,6 +338,26 @@ async fn others_can_read_and_write_as_well() {
     assert_eq!((value.as_str(), store.problem()), ("b", None));
 }
 
+/// Whoever has written something reads it next, while others are writing as well.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_was_written_can_be_read_at_once() {
+    let folder = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::create_temp(folder.path()).unwrap());
+    let other = store.clone();
+    let noise = tokio::spawn(async move {
+        for _ in 0..2000 {
+            exchange(&other, "/").await;
+        }
+    });
+    for value in 0..500 {
+        store
+            .write(move |connection| Ok(connection.execute("INSERT OR REPLACE INTO setting(key, value) VALUES ('n', ?1)", [value])?))
+            .unwrap();
+        assert_eq!(store.setting("n"), Some(value.to_string()));
+    }
+    noise.abort();
+}
+
 #[test]
 fn a_text_file_is_not_a_project() {
     let folder = tempfile::tempdir().unwrap();

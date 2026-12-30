@@ -345,6 +345,9 @@ async fn hold_request(
 
 /// Reads all of a body, but leaves it in the buffer. Tells how much of the buffer it is, and what it says without its framing.
 async fn gather(stream: &mut (impl AsyncRead + Unpin), buffer: &mut Vec<u8>, framing: Framing) -> Option<(usize, Vec<u8>)> {
+    if matches!(framing, Framing::Length(length) if length > LARGEST as u64) {
+        return None;
+    }
     let read = async {
         let mut reader = BodyReader::new(framing);
         let mut body = Vec::new();

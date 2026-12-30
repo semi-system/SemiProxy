@@ -29,7 +29,7 @@ const TITLE_WITHIN: usize = 64 * 1024;
 
 /// What every version of the file has added to the one before. A new file goes through all of them, so that there is only one way
 /// to a table. Never change one that people have used.
-const MIGRATIONS: [&str; 2] = [
+const MIGRATIONS: [&str; 3] = [
     "
     CREATE TABLE exchange(
         id INTEGER PRIMARY KEY, host TEXT NOT NULL, port INTEGER NOT NULL, tls INTEGER NOT NULL, method TEXT NOT NULL,
@@ -54,6 +54,17 @@ const MIGRATIONS: [&str; 2] = [
         request BLOB NOT NULL, head BLOB NOT NULL, body BLOB NOT NULL, cut INTEGER NOT NULL, ip TEXT NOT NULL,
         tls_version TEXT NOT NULL, total_ms INTEGER NOT NULL, redirects INTEGER NOT NULL, problem TEXT, sent_ms INTEGER NOT NULL);
     CREATE INDEX repeater_entries ON repeater_entry(tab, id);
+",
+    "
+    CREATE TABLE intruder_tab(id INTEGER PRIMARY KEY, name TEXT NOT NULL, config TEXT NOT NULL);
+    CREATE TABLE attack(
+        id INTEGER PRIMARY KEY, name TEXT NOT NULL, config TEXT NOT NULL, started_ms INTEGER NOT NULL, done INTEGER NOT NULL,
+        total INTEGER, problem TEXT);
+    CREATE TABLE attack_result(
+        attack INTEGER NOT NULL, number INTEGER NOT NULL, position INTEGER, payloads TEXT NOT NULL, status INTEGER,
+        length INTEGER NOT NULL, duration_ms INTEGER NOT NULL, first_byte_ms INTEGER, error TEXT, matches INTEGER NOT NULL,
+        extracts TEXT NOT NULL, cut INTEGER NOT NULL, request BLOB NOT NULL, head BLOB NOT NULL, body BLOB NOT NULL);
+    CREATE UNIQUE INDEX attack_results ON attack_result(attack, number);
 ",
 ];
 
@@ -221,13 +232,16 @@ struct Place {
     lock: Option<Lock>,
 }
 
+type AfterCommit = Box<dyn FnOnce(bool) + Send>;
+
 enum Job {
     Begin(u64, Start),
     ResponseHead(u64, Vec<u8>),
     Body(u64, Side, Vec<u8>),
     Finish(u64, Finish),
     Edited(u64, Side, Vec<u8>, Vec<u8>),
-    Write(Box<dyn FnOnce(&Connection) + Send>),
+    /// Something of another part. What it gives back is run once it is known whether all of it is in the file.
+    Write(Box<dyn FnOnce(&Connection) -> AfterCommit + Send>),
     Annotate(u64, String, u8),
     Setting(String, String),
     SaveAs(PathBuf, mpsc::Sender<Result<(), StoreError>>),
@@ -285,7 +299,14 @@ impl Store {
             observer: Mutex::default(),
         });
         let (jobs, queue) = mpsc::channel();
-        let mut writer = Writer { shared: shared.clone(), connection, live: HashMap::new(), changed: BTreeSet::new(), failed: None };
+        let mut writer = Writer {
+            shared: shared.clone(),
+            connection,
+            live: HashMap::new(),
+            changed: BTreeSet::new(),
+            failed: None,
+            after_commit: Vec::new(),
+        };
         let writer = std::thread::Builder::new().name("store".into()).spawn(move || {
             writer.run(&queue);
             writer.connection
@@ -365,14 +386,19 @@ impl Store {
         write: impl FnOnce(&Connection) -> Result<T, StoreError> + Send + 'static,
     ) -> Result<T, StoreError> {
         let (answer, result) = mpsc::channel();
-        let job = move |connection: &Connection| {
+        let job = move |connection: &Connection| -> AfterCommit {
             let attempt = || {
                 connection.execute_batch("SAVEPOINT part")?;
                 let written = write(connection);
                 connection.execute_batch(if written.is_ok() { "RELEASE part" } else { "ROLLBACK TO part; RELEASE part" })?;
                 written
             };
-            let _ = answer.send(attempt());
+            let written = attempt();
+            // Whoever waits wants to read it next, and others only see what is committed.
+            Box::new(move |committed| {
+                let lost = || Err(StoreError::Io("It could not be written to the project".into()));
+                let _ = answer.send(if committed { written } else { written.and_then(|_| lost()) });
+            })
         };
         self.send(Job::Write(Box::new(job)), None);
         result.recv().unwrap_or_else(|_| Err(StoreError::Io("The project is closed".into())))
@@ -679,6 +705,7 @@ struct Writer {
     changed: BTreeSet<u64>,
     /// When something could not be written the last time.
     failed: Option<Instant>,
+    after_commit: Vec<AfterCommit>,
 }
 
 impl Writer {
@@ -703,6 +730,9 @@ impl Writer {
             let committed = if self.connection.is_autocommit() { Ok(()) } else { self.connection.execute_batch("COMMIT") };
             if committed.is_err() {
                 let _ = self.connection.execute_batch("ROLLBACK");
+            }
+            for after in self.after_commit.drain(..) {
+                after(committed.is_ok());
             }
             match result.and(committed.map_err(StoreError::from)) {
                 Err(error) => self.report(&error),
@@ -787,7 +817,10 @@ impl Writer {
             }
             Job::Body(id, side, part) => self.write_body(id, side, part)?,
             Job::Finish(id, finish) => self.write_finish(id, finish)?,
-            Job::Write(write) => write(&self.connection),
+            Job::Write(write) => {
+                let after = write(&self.connection);
+                self.after_commit.push(after);
+            }
             Job::Edited(id, side, head, body) => {
                 let sql = match side {
                     Side::Request => "UPDATE exchange SET edited = 1, request_edited_head = ?2 WHERE id = ?1",

@@ -104,3 +104,32 @@ async fn a_large_download_is_passed_on_whole() {
     assert_eq!((kept.body.len(), kept.cut), (100 << 20, true));
     assert!(kept.body[..] == answer[head.len()..head.len() + (100 << 20)]);
 }
+
+#[test]
+fn an_attack_is_fast() {
+    use semi_core::engine::Engine;
+    use semi_core::intruder::attack::Kind;
+    use semi_core::intruder::payloads::{PayloadSet, Source};
+    use semi_core::intruder::runner::{Config, Phase};
+    use semi_core::sender::Target;
+
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let server = runtime.block_on(TestServer::plain(Script::Reply(OK.to_vec())));
+    let folder = tempfile::tempdir().unwrap();
+    let engine = Engine::start(folder.path(), std::sync::Arc::new(|| {})).unwrap();
+    let count = if cfg!(debug_assertions) { 2_000 } else { 50_000 };
+    let numbers = PayloadSet::new(Source::Numbers { from: 1, to: count, step: 1, digits: 0 });
+    let target = Target { host: "127.0.0.1".into(), port: server.port(), tls: false, sni: None };
+    let request = "GET /§x§ HTTP/1.1\r\nHost: localhost\r\n\r\n".as_bytes().to_vec();
+    let begun = Instant::now();
+    let id = engine.attack_start("fast", &Config::new(target, request, Kind::Sniper, vec![numbers])).unwrap();
+    while engine.attack(id).unwrap().phase == Phase::Running {
+        assert!(begun.elapsed() < Duration::from_secs(60));
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let speed = count as f64 / begun.elapsed().as_secs_f64();
+    println!("{speed:.0} requests in a second");
+    let info = engine.attack(id).unwrap();
+    assert_eq!((info.sent, info.failed), (count as u64 + 1, 0));
+    assert!(speed > if cfg!(debug_assertions) { 200.0 } else { 2000.0 }, "{speed}");
+}

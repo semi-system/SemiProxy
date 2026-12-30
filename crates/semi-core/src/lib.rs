@@ -6,6 +6,7 @@ pub mod codec;
 pub mod curl;
 pub mod engine;
 pub mod filter;
+pub mod intruder;
 pub mod proxy;
 pub mod repeater;
 pub mod sample;

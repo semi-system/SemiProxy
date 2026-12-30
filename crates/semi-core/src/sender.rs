@@ -3,6 +3,7 @@
 use std::time::{Duration, Instant};
 
 use semi_http::{BodyReader, Framing, message_parts, parse_head, remove_header, response_framing, set_header, update_length};
+use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, split};
 use tokio::time::timeout;
 
@@ -15,7 +16,7 @@ use crate::tls::TlsInfo;
 const MAX_REDIRECTS: u32 = 10;
 const NOT_HTTP: &str = "The answer is not HTTP/1.1";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Target {
     /// A name or an address without brackets.
     pub host: String,
@@ -31,7 +32,8 @@ impl Target {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Redirects {
     Never,
     SameHost,

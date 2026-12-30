@@ -4,7 +4,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::net::SocketAddr;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
@@ -12,12 +12,14 @@ use std::time::{Duration, Instant};
 
 use semi_http::{Problem, decode_body, fit_length, message_parts, parse_head, pretty_body};
 use tokio::runtime::{Handle, Runtime};
+use tokio::sync::Notify;
 use tokio::task::AbortHandle;
 
 use crate::browser::{self, BrowserError};
 use crate::ca::CertAuthority;
 use crate::curl::to_curl;
 use crate::filter::{Cancel, Column, Filter, FilterError, Sort};
+use crate::intruder::runner::{self, AttackInfo, Config, Phase, Progress, ResultColumn, ResultRow};
 use crate::proxy::intercept::Interceptor;
 use crate::proxy::{ListenResult, Proxy, ProxyConfig, Services};
 use crate::repeater::{self, Entry, Tab};
@@ -54,6 +56,8 @@ pub enum Event {
         tab: u64,
         entry: u64,
     },
+    /// An attack has new results, or has ended, or its results are in another order.
+    AttackChanged(u64),
     MessageReady {
         request: u64,
         side: Side,
@@ -110,6 +114,8 @@ struct Shared {
     requests: AtomicU64,
     /// What the tabs of the repeater are waiting for.
     sending: Mutex<HashMap<u64, AbortHandle>>,
+    /// The attacks that run, or whose results somebody looks at.
+    attacks: Mutex<HashMap<u64, Arc<OpenAttack>>>,
     last_view: Mutex<(Filter, Sort)>,
 }
 
@@ -148,6 +154,7 @@ impl Engine {
             work,
             requests: AtomicU64::new(1),
             sending: Mutex::default(),
+            attacks: Mutex::default(),
             last_view: Mutex::default(),
         });
         shared.watch(&store, 0);
@@ -226,6 +233,150 @@ impl Engine {
         if filter.in_scope {
             self.set_view(filter, sort);
         }
+    }
+
+    pub fn intruder_tabs(&self) -> Vec<runner::Tab> {
+        runner::tabs(&self.store()).unwrap_or_default()
+    }
+
+    /// Without a name it gets the next number.
+    pub fn intruder_add(&self, name: Option<&str>, config: &Config) -> Result<u64, StoreError> {
+        runner::add_tab(&self.store(), name, config)
+    }
+
+    pub fn intruder_save(&self, id: u64, name: &str, config: &Config) -> Result<(), StoreError> {
+        runner::save_tab(&self.store(), id, name, config)
+    }
+
+    pub fn intruder_close(&self, id: u64) -> Result<(), StoreError> {
+        runner::close_tab(&self.store(), id)
+    }
+
+    /// Fails with the reason if there is nothing that could be sent.
+    pub fn attack_start(&self, name: &str, config: &Config) -> Result<u64, String> {
+        let total = config.check()?;
+        let store = self.store();
+        let id = runner::create(&store, name, config, total).map_err(|error| error.to_string())?;
+        let progress = Arc::new(Progress::new());
+        let attack = Arc::new(OpenAttack::new(store.clone(), config.clone(), Some(progress.clone())));
+        locked(&self.shared.attacks).insert(id, attack.clone());
+        attack.clone().keep_view(id, &self.shared);
+        let (scope, config, shared) = (store.scope(), config.clone(), self.shared.clone());
+        let task = self.shared.handle.spawn(async move {
+            let told = attack.clone();
+            let result = runner::run(store.clone(), id, config, scope, progress.clone(), move || told.dirty.notify_one()).await;
+            let problem = result.err().or_else(|| locked(&progress.problem).clone());
+            let done = *progress.phase.borrow() == Phase::Done;
+            let _ = tokio::task::spawn_blocking(move || runner::finish(&store, id, done, problem)).await;
+            attack.dirty.notify_one();
+            shared.events.push(Event::AttackChanged(id));
+        });
+        if let Some(attack) = locked(&self.shared.attacks).get(&id) {
+            *locked(&attack.task) = Some(task);
+        }
+        Ok(id)
+    }
+
+    pub fn attack_set_phase(&self, id: u64, phase: Phase) {
+        let progress = locked(&self.shared.attacks).get(&id).and_then(|attack| attack.progress.clone());
+        if let Some(progress) = progress {
+            // What has ended does not begin again.
+            progress.phase.send_if_modified(|now| {
+                let changes = matches!(now, Phase::Running | Phase::Paused) && *now != phase;
+                if changes {
+                    *now = phase;
+                }
+                changes
+            });
+            self.shared.events.push(Event::AttackChanged(id));
+        }
+    }
+
+    /// All attacks of the project, the oldest first.
+    pub fn attacks(&self) -> Vec<AttackInfo> {
+        let open = locked(&self.shared.attacks).clone();
+        let mut all = runner::attacks(&self.store()).unwrap_or_default();
+        for info in &mut all {
+            if let Some(progress) = open.get(&info.id).and_then(|attack| attack.progress.as_ref()) {
+                info.phase = *progress.phase.borrow();
+                info.problem = locked(&progress.problem).clone();
+            }
+        }
+        all
+    }
+
+    pub fn attack(&self, id: u64) -> Option<AttackInfo> {
+        self.attacks().into_iter().find(|info| info.id == id)
+    }
+
+    /// Makes the results of an attack from before ready to be looked at.
+    pub fn attack_open(&self, id: u64) -> Result<(), String> {
+        if locked(&self.shared.attacks).contains_key(&id) {
+            return Ok(());
+        }
+        let info = self.attack(id).ok_or("The attack is gone")?;
+        let attack = Arc::new(OpenAttack::new(self.store(), info.config, None));
+        locked(&self.shared.attacks).insert(id, attack.clone());
+        attack.dirty.notify_one();
+        attack.keep_view(id, &self.shared);
+        Ok(())
+    }
+
+    /// Nobody looks at it any more. One that is running is stopped.
+    pub fn attack_close(&self, id: u64) {
+        self.attack_set_phase(id, Phase::Stopped);
+        locked(&self.shared.attacks).remove(&id);
+    }
+
+    pub fn attack_delete(&self, id: u64) -> Result<(), StoreError> {
+        self.attack_close(id);
+        runner::delete(&self.store(), id)
+    }
+
+    /// Shows the results in this order, and only those with all words of `text`.
+    pub fn attack_view(&self, id: u64, column: ResultColumn, descending: bool, text: &str) {
+        if let Some(attack) = locked(&self.shared.attacks).get(&id) {
+            *locked(&attack.order) = (column, descending, text.to_owned());
+            attack.ready.store(false, Ordering::SeqCst);
+            attack.dirty.notify_one();
+        }
+    }
+
+    /// Whether the view is what was asked for last.
+    pub fn attack_view_is_ready(&self, id: u64) -> bool {
+        locked(&self.shared.attacks).get(&id).is_some_and(|attack| attack.ready.load(Ordering::SeqCst))
+    }
+
+    /// How many results there are in the view.
+    pub fn attack_count(&self, id: u64) -> u64 {
+        locked(&self.shared.attacks).get(&id).map_or(0, |attack| locked(&attack.numbers).len() as u64)
+    }
+
+    pub fn attack_page(&self, id: u64, from: u64, count: u32) -> Vec<ResultRow> {
+        let Some(attack) = locked(&self.shared.attacks).get(&id).cloned() else { return Vec::new() };
+        let numbers: Vec<_> = {
+            let numbers = locked(&attack.numbers);
+            let from = usize::try_from(from).unwrap_or(usize::MAX).min(numbers.len());
+            numbers[from..numbers.len().min(from.saturating_add(count as usize))].to_vec()
+        };
+        runner::rows(&attack.store, id, &numbers, &attack.config).unwrap_or_default()
+    }
+
+    /// Brings a message of a result with [`Event::MessageReady`].
+    pub fn load_result(&self, id: u64, number: u64, side: Side) -> u64 {
+        let store = self.store();
+        self.in_background(move |shared, request| {
+            let found = runner::messages(&store, id, number).map_err(|error| error.to_string())?.ok_or("The result is gone")?;
+            let (sent, head, body, cut, problem) = found;
+            let view = if side == Side::Request {
+                let (head, body) = message_parts(&sent);
+                make_view(Message { head: head.to_vec(), body: body.to_vec(), cut: false }, true, None)
+            } else {
+                make_view(Message { head, body, cut }, problem.is_none(), problem)
+            };
+            shared.events.push(Event::MessageReady { request, side, view });
+            Ok(())
+        })
     }
 
     pub fn repeater_tabs(&self) -> Vec<Tab> {
@@ -457,7 +608,9 @@ impl Drop for Engine {
         let Some(runtime) = self.runtime.take() else { return };
         self.shared.view.next_search();
         runtime.block_on(async {
+            let attacks = std::mem::take(&mut *locked(&self.shared.attacks));
             let stop = async {
+                end_attacks(attacks).await;
                 if let Some(proxy) = self.shared.proxy.lock().await.take() {
                     proxy.stop().await;
                 }
@@ -480,7 +633,7 @@ impl Shared {
         let store = Arc::new(open(&self.folder.join("temporary")).map_err(|error| error.to_string())?);
         store.set_body_limit(self.body_limit.load(Ordering::Relaxed));
         let (path, temporary) = (store.path(), store.is_temporary());
-        let old = {
+        let (old, attacks) = {
             let mut project = locked(&self.project);
             let number = project.number + 1;
             let old = std::mem::replace(&mut *project, Project { number, store: store.clone() });
@@ -490,10 +643,12 @@ impl Shared {
                 sending.abort();
             }
             self.interceptor.set_scope(store.scope());
+            let attacks = std::mem::take(&mut *locked(&self.attacks));
             let _ = self.work.send(Work::Project(number, store.clone()));
             self.watch(&store, number);
-            old
+            (old, attacks)
         };
+        self.handle.block_on(end_attacks(attacks));
         self.events.push(Event::ProjectOpened { request, path, temporary });
         self.handle.block_on(self.restart_proxy());
         // Somebody may still hold it, but its file can be opened again.
@@ -540,6 +695,84 @@ impl Shared {
             Change::Problem(text) => events.push(Event::StoreProblem(text)),
             Change::Solved => events.push(Event::StoreSolved),
         });
+    }
+}
+
+/// An attack that runs, or whose results somebody looks at.
+struct OpenAttack {
+    store: Arc<Store>,
+    config: Config,
+    /// Only if it was started now, and not in a session before.
+    progress: Option<Arc<Progress>>,
+    task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    order: Mutex<(ResultColumn, bool, String)>,
+    /// The results as they are shown.
+    numbers: Mutex<Vec<u64>>,
+    ready: AtomicBool,
+    dirty: Notify,
+}
+
+/// The table of an attack is not made anew more often than this.
+const ORDER_EVERY: Duration = Duration::from_millis(250);
+
+impl OpenAttack {
+    fn new(store: Arc<Store>, config: Config, progress: Option<Arc<Progress>>) -> OpenAttack {
+        OpenAttack {
+            store,
+            config,
+            progress,
+            task: Mutex::default(),
+            order: Mutex::new((ResultColumn::Number, false, String::new())),
+            numbers: Mutex::default(),
+            ready: AtomicBool::new(false),
+            dirty: Notify::new(),
+        }
+    }
+
+    /// Puts the results in order again whenever there are new ones, as long as somebody has it open.
+    fn keep_view(self: Arc<Self>, id: u64, shared: &Arc<Shared>) {
+        let (attack, events) = (Arc::downgrade(&self), shared.events.clone());
+        shared.handle.spawn(async move {
+            loop {
+                let Some(open) = attack.upgrade() else { return };
+                let waited = tokio::time::timeout(Duration::from_secs(1), open.dirty.notified()).await;
+                if waited.is_err() {
+                    continue; // Only to see whether it is still open.
+                }
+                let _ = tokio::task::spawn_blocking(move || {
+                    let (column, descending, text) = locked(&open.order).clone();
+                    if let Ok(numbers) = runner::order(&open.store, id, column, descending, &text) {
+                        *locked(&open.numbers) = numbers;
+                    }
+                    let same = *locked(&open.order) == (column, descending, text);
+                    open.ready.store(same, Ordering::SeqCst);
+                })
+                .await;
+                events.push(Event::AttackChanged(id));
+                tokio::time::sleep(ORDER_EVERY).await;
+            }
+        });
+    }
+}
+
+/// Stops them, and waits until their last results are written.
+async fn end_attacks(attacks: HashMap<u64, Arc<OpenAttack>>) {
+    for attack in attacks.values() {
+        if let Some(progress) = &attack.progress {
+            progress.phase.send_if_modified(|phase| {
+                let running = matches!(phase, Phase::Running | Phase::Paused);
+                if running {
+                    *phase = Phase::Stopped;
+                }
+                running
+            });
+        }
+    }
+    for attack in attacks.into_values() {
+        let task = locked(&attack.task).take();
+        if let Some(task) = task {
+            let _ = tokio::time::timeout(STOP_WITHIN, task).await;
+        }
     }
 }
 

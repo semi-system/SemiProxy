@@ -91,6 +91,7 @@ mod ffi {
         FilterFailed,
         HeldChanged,
         RepeaterDone,
+        AttackChanged,
         MessageReady,
         ProjectOpened,
         Failed,
@@ -663,6 +664,10 @@ fn event_item(event: Event) -> EventItem {
             item.text = text;
         }
         Event::HeldChanged => item.kind = EventKind::HeldChanged,
+        Event::AttackChanged(id) => {
+            item.kind = EventKind::AttackChanged;
+            item.number = id;
+        }
         Event::RepeaterDone { tab, entry } => {
             item.kind = EventKind::RepeaterDone;
             item.number = tab;
