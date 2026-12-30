@@ -449,10 +449,14 @@ fn write(database: &Database, id: u64, outcomes: &[Outcome]) -> Result<(), Store
 
 // What is kept in the project.
 
+pub(crate) fn now_ms() -> i64 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    i64::try_from(now.as_millis()).unwrap_or(i64::MAX)
+}
+
 pub(crate) fn create(store: &Store, name: &str, config: &Config, total: Option<u64>) -> Result<u64, StoreError> {
     let (name, config) = (name.to_owned(), config.to_json());
-    let started = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-    let started_ms = i64::try_from(started.as_millis()).unwrap_or(i64::MAX);
+    let started_ms = now_ms();
     store.write(move |database| {
         database.execute(
             "INSERT INTO attack(name, config, started_ms, done, total) VALUES (?1, ?2, ?3, 0, ?4)",

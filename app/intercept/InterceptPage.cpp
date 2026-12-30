@@ -119,24 +119,15 @@ InterceptPage::InterceptPage(CoreClient *core, QWidget *parent)
             toggle();
     });
     connect(new QShortcut(Qt::CTRL | Qt::Key_F, this), &QShortcut::activated, this, &InterceptPage::forward);
-    connect(new QShortcut(Qt::CTRL | Qt::Key_R, this), &QShortcut::activated, this, [this] {
-        if (const auto held = std::ranges::find(m_core->held(), m_id, &HeldMessage::id); held != m_core->held().end() && !held->response) {
-            const QUrl url(held->url);
-            const bool tls = url.scheme() == u"https"_s;
-            m_core->addRepeaterTab({0, {}, {url.host(), quint16(url.port(tls ? 443 : 80)), tls, false, {}}, m_pane->bytes()});
-        }
-    });
+    connect(new QShortcut(Qt::CTRL | Qt::Key_R, this), &QShortcut::activated, this, [this] { sendTo(false); });
+    connect(new QShortcut(Qt::CTRL | Qt::Key_I, this), &QShortcut::activated, this, [this] { sendTo(true); });
     connect(m_queue, &QTableWidget::currentCellChanged, this, [this](int row) {
         if (const QTableWidgetItem *item = m_queue->item(row, 0))
             choose(item->data(Qt::UserRole).toULongLong());
     });
     connect(m_pane, &MessagePane::menuWanted, this, [this](QMenu *menu) {
-        menu->addAction(tr("Send to Repeater") + u'\t' + tr("Ctrl+R"), this, [this] {
-            for (QShortcut *shortcut : findChildren<QShortcut *>(Qt::FindDirectChildrenOnly)) {
-                if (shortcut->key() == QKeySequence(Qt::CTRL | Qt::Key_R))
-                    emit shortcut->activated();
-            }
-        });
+        menu->addAction(tr("Send to Intruder") + u'\t' + tr("Ctrl+I"), this, [this] { sendTo(true); });
+        menu->addAction(tr("Send to Repeater") + u'\t' + tr("Ctrl+R"), this, [this] { sendTo(false); });
         QAction *response = menu->addAction(tr("Hold the response to this request"));
         response->setCheckable(true);
         response->setChecked(m_wantResponse.contains(m_id));
@@ -157,6 +148,20 @@ InterceptPage::InterceptPage(CoreClient *core, QWidget *parent)
     rules.skipStatic = settings.value(u"intercept/skipStatic"_s, rules.skipStatic).toBool();
     m_core->setIntercept(rules);
     showQueue();
+}
+
+void InterceptPage::sendTo(bool intruder)
+{
+    const auto held = std::ranges::find(m_core->held(), m_id, &HeldMessage::id);
+    if (held == m_core->held().end() || held->response)
+        return;
+    const QUrl url(held->url);
+    const bool tls = url.scheme() == u"https"_s;
+    const Target target{url.host(), quint16(url.port(tls ? 443 : 80)), tls, false, {}};
+    if (intruder)
+        m_core->addIntruderTab({}, CoreClient::attackConfig(target, m_pane->bytes()));
+    else
+        m_core->addRepeaterTab({0, {}, target, m_pane->bytes()});
 }
 
 void InterceptPage::setRules(const InterceptRules &rules)

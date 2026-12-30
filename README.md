@@ -13,6 +13,7 @@ Only use it on systems that are yours or that you are allowed to test.
 - A history that stays fast with a hundred thousand requests: words or regular expressions, also inside compressed bodies, by status and kind, with notes and colours.
 - **Intercept** holds requests, and responses if you like, until you have looked at them, changed them, or dropped them. The history keeps both versions.
 - **Repeater** sends a request again exactly as you have written it, however wrong it is, and remembers everything that was sent.
+- **Intruder** sends many versions of a request: Sniper, Battering ram, Pitchfork and Cluster bomb, with lists, files, numbers and brute force. There is no speed limit; tens of thousands of requests per second are possible.
 - A scope, so that only what you work on is shown and held.
 - Projects in a single file, and what a crash has left can be recovered.
 

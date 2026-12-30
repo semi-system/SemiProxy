@@ -1,15 +1,12 @@
 #pragma once
 
+#include "RequestTabs.h"
 #include "Types.h"
 
-#include <QWidget>
-
 class CoreClient;
-class QStackedWidget;
-class QTabWidget;
 class RepeaterTab;
 
-class RepeaterPage : public QWidget
+class RepeaterPage : public RequestTabs
 {
     Q_OBJECT
 
@@ -17,23 +14,20 @@ public:
     explicit RepeaterPage(CoreClient *core, QWidget *parent = nullptr);
 
     QList<RepeaterTab *> tabs() const;
-    QStringList names() const;
-    void addEmpty();
-    void rename(int index, const QString &name);
-    void close(int index);
+    void addEmpty() override;
     void saveAll(); // what was typed and is not in the project yet
 
     const SendOptions &options() const { return m_options; }
     void setOptions(const SendOptions &options); // and remembers them
 
+protected:
+    void nameChanged(QWidget *page, const QString &name) override;
+    void closed(QWidget *page) override;
+
 private:
     void load();
     void add(const RepeaterRequest &request);
-    void showTabs();
-    void askForName(int index);
 
     CoreClient *m_core;
-    QStackedWidget *m_stack;
-    QTabWidget *m_tabs;
     SendOptions m_options;
 };

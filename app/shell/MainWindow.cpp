@@ -4,6 +4,7 @@
 #include "CoreClient.h"
 #include "HistoryPage.h"
 #include "InterceptPage.h"
+#include "IntruderPage.h"
 #include "RepeaterPage.h"
 #include "ScopePage.h"
 #include "SettingsDialog.h"
@@ -12,8 +13,10 @@
 #include <QActionGroup>
 #include <QApplication>
 #include <QCloseEvent>
+#include <QDateTime>
 #include <QFileDialog>
 #include <QLabel>
+#include <QLocale>
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QPushButton>
@@ -113,15 +116,11 @@ void MainWindow::connectCore()
     });
     m_repeater = new RepeaterPage(m_core);
     setTabPage(Repeater, m_repeater);
-    connect(m_core, &CoreClient::repeaterTabAdded, this, [this] {
-        // As in Burp one stays where one is, and sees that something is there.
-        if (currentTab() != Repeater)
-            m_tabs->setTabText(Repeater, tr("Repeater") + u" •"_s);
-    });
-    connect(m_tabs, &QTabWidget::currentChanged, this, [this](int tab) {
-        if (tab == Repeater)
-            m_tabs->setTabText(Repeater, tr("Repeater"));
-    });
+    m_intruder = new IntruderPage(m_core);
+    setTabPage(Intruder, m_intruder);
+    connect(m_core, &CoreClient::repeaterTabAdded, this, [this] { markTab(Repeater, true); });
+    connect(m_core, &CoreClient::intruderTabAdded, this, [this] { markTab(Intruder, true); });
+    connect(m_tabs, &QTabWidget::currentChanged, this, [this](int tab) { markTab(Tab(tab), false); });
     setTabPage(Target, new ScopePage(m_core));
     connect(m_core, &CoreClient::listening, this, &MainWindow::showListeners);
     connect(m_core, &CoreClient::storeProblem, this, [this](const QString &text) {
@@ -247,16 +246,18 @@ void MainWindow::deleteLeftovers()
 
 void MainWindow::leaveProject(const std::function<void()> &then)
 {
-    if (m_repeater)
+    if (m_core) {
         m_repeater->saveAll();
-    if (!m_core || !m_core->isTemporary() || (m_core->total() == 0 && m_repeater->tabs().isEmpty()))
+        m_intruder->saveAll();
+    }
+    if (!m_core || !m_core->isTemporary() || (m_core->total() == 0 && m_repeater->count() == 0 && m_intruder->count() == 0))
         return then();
     QMessageBox box(QMessageBox::Question, QApplication::applicationName(), tr("Save the project?"),
                     QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel, this);
     box.button(QMessageBox::Discard)->setText(tr("Discard"));
-    box.setInformativeText(tr("It is temporary. Without saving, its %1 requests and %2 tabs of the Repeater are lost.")
+    box.setInformativeText(tr("It is temporary. Without saving, its %1 requests and %2 tabs of Repeater and Intruder are lost.")
                                .arg(m_core->total())
-                               .arg(m_repeater->tabs().size()));
+                               .arg(m_repeater->count() + m_intruder->count()));
     box.setDefaultButton(QMessageBox::Save);
     switch (box.exec()) {
     case QMessageBox::Save:
@@ -290,6 +291,7 @@ void MainWindow::openPath(const QString &path)
 void MainWindow::saveAs()
 {
     m_repeater->saveAll();
+    m_intruder->saveAll();
     const QString path = m_pickFile(true);
     if (path.isEmpty())
         m_afterSaving = nullptr;
@@ -322,6 +324,16 @@ void MainWindow::setProxyPage(ProxyTab tab, QWidget *page)
     m_proxyTabs->insertTab(tab, page, name);
     if (shown)
         m_proxyTabs->setCurrentIndex(tab);
+}
+
+// As in Burp one stays where one is, and sees that something is there.
+void MainWindow::markTab(Tab tab, bool isNew)
+{
+    static const QString mark = u" •"_s;
+    QString name = m_tabs->tabText(tab);
+    if (name.endsWith(mark))
+        name.chop(mark.size());
+    m_tabs->setTabText(tab, isNew && currentTab() != tab ? name + mark : name);
 }
 
 void MainWindow::setTabPage(Tab tab, QWidget *page)
@@ -378,6 +390,36 @@ void MainWindow::makeProjectMenu()
     project->addAction(tr("E&xit"), this, &QWidget::close);
 }
 
+void MainWindow::makeIntruderMenu()
+{
+    QMenu *menu = menuBar()->addMenu(tr("&Intruder"));
+    if (!m_intruder) {
+        menu->addAction(tr("Not available yet"))->setEnabled(false);
+        return;
+    }
+    menu->addAction(tr("&New attack"), this, [this] {
+        showTab(Intruder);
+        m_intruder->addEmpty();
+    });
+    menu->addSeparator();
+    QMenu *results = menu->addMenu(tr("&Results")), *remove = menu->addMenu(tr("&Delete results"));
+    connect(menu, &QMenu::aboutToShow, this, [this, results, remove] {
+        results->clear();
+        remove->clear();
+        for (const AttackInfo &attack : m_core->attacks()) {
+            const QString text = tr("%1: %2 requests on %3, %4")
+                                     .arg(attack.name)
+                                     .arg(attack.sent)
+                                     .arg(attack.config[u"target"_s][u"host"_s].toString(),
+                                          QLocale().toString(QDateTime::fromMSecsSinceEpoch(attack.startedMs), QLocale::ShortFormat));
+            results->addAction(text, this, [this, id = attack.id] { m_intruder->showAttack(id); });
+            remove->addAction(text, this, [this, id = attack.id] { m_core->deleteAttack(id); });
+        }
+        results->setEnabled(!results->isEmpty());
+        remove->setEnabled(!remove->isEmpty());
+    });
+}
+
 void MainWindow::makeRepeaterMenu()
 {
     QMenu *menu = menuBar()->addMenu(tr("&Repeater"));
@@ -421,8 +463,7 @@ void MainWindow::makeMenus()
 {
     makeProjectMenu();
 
-    // Filled by the tools themselves once they are there.
-    menuBar()->addMenu(tr("&Intruder"))->addAction(tr("Not available yet"))->setEnabled(false);
+    makeIntruderMenu();
     makeRepeaterMenu();
 
     QMenu *view = menuBar()->addMenu(tr("&View"));

@@ -19,7 +19,10 @@ use crate::browser::{self, BrowserError};
 use crate::ca::CertAuthority;
 use crate::curl::to_curl;
 use crate::filter::{Cancel, Column, Filter, FilterError, Sort};
+use crate::intruder::attack::Kind;
+use crate::intruder::payloads::{PayloadSet, Source};
 use crate::intruder::runner::{self, AttackInfo, Config, Phase, Progress, ResultColumn, ResultRow};
+use crate::intruder::template::auto_mark;
 use crate::proxy::intercept::Interceptor;
 use crate::proxy::{ListenResult, Proxy, ProxyConfig, Services};
 use crate::repeater::{self, Entry, Tab};
@@ -239,6 +242,13 @@ impl Engine {
         runner::tabs(&self.store()).unwrap_or_default()
     }
 
+    /// A tab with the request of a row. What may be worth attacking is marked in it.
+    pub fn intruder_from(&self, id: u64, version: Version) -> Result<u64, StoreError> {
+        let (target, request) = self.request_of(id, version)?;
+        let nothing = PayloadSet::new(Source::List { items: Vec::new() });
+        self.intruder_add(None, &Config::new(target, auto_mark(&request), Kind::Sniper, vec![nothing]))
+    }
+
     /// Without a name it gets the next number.
     pub fn intruder_add(&self, name: Option<&str>, config: &Config) -> Result<u64, StoreError> {
         runner::add_tab(&self.store(), name, config)
@@ -258,7 +268,18 @@ impl Engine {
         let store = self.store();
         let id = runner::create(&store, name, config, total).map_err(|error| error.to_string())?;
         let progress = Arc::new(Progress::new());
-        let attack = Arc::new(OpenAttack::new(store.clone(), config.clone(), Some(progress.clone())));
+        let info = AttackInfo {
+            id,
+            name: name.to_owned(),
+            phase: Phase::Running,
+            total,
+            sent: 0,
+            failed: 0,
+            started_ms: runner::now_ms(),
+            problem: None,
+            config: config.clone(),
+        };
+        let attack = Arc::new(OpenAttack::new(store.clone(), info, Some(progress.clone())));
         locked(&self.shared.attacks).insert(id, attack.clone());
         attack.clone().keep_view(id, &self.shared);
         let (scope, config, shared) = (store.scope(), config.clone(), self.shared.clone());
@@ -295,18 +316,14 @@ impl Engine {
     /// All attacks of the project, the oldest first.
     pub fn attacks(&self) -> Vec<AttackInfo> {
         let open = locked(&self.shared.attacks).clone();
-        let mut all = runner::attacks(&self.store()).unwrap_or_default();
-        for info in &mut all {
-            if let Some(progress) = open.get(&info.id).and_then(|attack| attack.progress.as_ref()) {
-                info.phase = *progress.phase.borrow();
-                info.problem = locked(&progress.problem).clone();
-            }
-        }
-        all
+        let all = runner::attacks(&self.store()).unwrap_or_default();
+        all.into_iter().map(|info| open.get(&info.id).map_or(info, |attack| attack.info())).collect()
     }
 
+    /// This is quick for one that is open, as somebody asks for it again and again.
     pub fn attack(&self, id: u64) -> Option<AttackInfo> {
-        self.attacks().into_iter().find(|info| info.id == id)
+        let open = locked(&self.shared.attacks).get(&id).map(|attack| attack.info());
+        open.or_else(|| self.attacks().into_iter().find(|info| info.id == id))
     }
 
     /// Makes the results of an attack from before ready to be looked at.
@@ -315,7 +332,7 @@ impl Engine {
             return Ok(());
         }
         let info = self.attack(id).ok_or("The attack is gone")?;
-        let attack = Arc::new(OpenAttack::new(self.store(), info.config, None));
+        let attack = Arc::new(OpenAttack::new(self.store(), info, None));
         locked(&self.shared.attacks).insert(id, attack.clone());
         attack.dirty.notify_one();
         attack.keep_view(id, &self.shared);
@@ -359,7 +376,7 @@ impl Engine {
             let from = usize::try_from(from).unwrap_or(usize::MAX).min(numbers.len());
             numbers[from..numbers.len().min(from.saturating_add(count as usize))].to_vec()
         };
-        runner::rows(&attack.store, id, &numbers, &attack.config).unwrap_or_default()
+        runner::rows(&attack.store, id, &numbers, &attack.info.config).unwrap_or_default()
     }
 
     /// Brings a message of a result with [`Event::MessageReady`].
@@ -390,6 +407,12 @@ impl Engine {
 
     /// A tab with the request of a row, ready to be sent.
     pub fn repeater_from(&self, id: u64, version: Version) -> Result<u64, StoreError> {
+        let (target, request) = self.request_of(id, version)?;
+        repeater::add(&self.store(), None, &target, &request)
+    }
+
+    /// The request of a row so that it can be sent again, and where it went.
+    pub fn request_of(&self, id: u64, version: Version) -> Result<(Target, Vec<u8>), StoreError> {
         let store = self.store();
         let row = store.rows(&[id])?.pop().ok_or_else(|| StoreError::Io("The request is gone".into()))?;
         let message = match store.message_of(id, Side::Request, version)? {
@@ -398,7 +421,7 @@ impl Engine {
             None => store.message(id, Side::Request)?,
         };
         let target = Target { host: row.host, port: row.port, tls: row.tls, sni: None };
-        repeater::add(&store, None, &target, &fit_length(&[message.head, message.body].concat()))
+        Ok((target, fit_length(&[message.head, message.body].concat())))
     }
 
     pub fn repeater_save(&self, tab: u64, name: &str, target: &Target, request: &[u8]) -> Result<(), StoreError> {
@@ -701,7 +724,8 @@ impl Shared {
 /// An attack that runs, or whose results somebody looks at.
 struct OpenAttack {
     store: Arc<Store>,
-    config: Config,
+    /// As it was when it was started or opened.
+    info: AttackInfo,
     /// Only if it was started now, and not in a session before.
     progress: Option<Arc<Progress>>,
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -716,10 +740,10 @@ struct OpenAttack {
 const ORDER_EVERY: Duration = Duration::from_millis(250);
 
 impl OpenAttack {
-    fn new(store: Arc<Store>, config: Config, progress: Option<Arc<Progress>>) -> OpenAttack {
+    fn new(store: Arc<Store>, info: AttackInfo, progress: Option<Arc<Progress>>) -> OpenAttack {
         OpenAttack {
             store,
-            config,
+            info,
             progress,
             task: Mutex::default(),
             order: Mutex::new((ResultColumn::Number, false, String::new())),
@@ -727,6 +751,17 @@ impl OpenAttack {
             ready: AtomicBool::new(false),
             dirty: Notify::new(),
         }
+    }
+
+    fn info(&self) -> AttackInfo {
+        let mut info = self.info.clone();
+        if let Some(progress) = &self.progress {
+            info.phase = *progress.phase.borrow();
+            info.sent = progress.sent.load(Ordering::Relaxed);
+            info.failed = progress.failed.load(Ordering::Relaxed);
+            info.problem = locked(&progress.problem).clone();
+        }
+        info
     }
 
     /// Puts the results in order again whenever there are new ones, as long as somebody has it open.

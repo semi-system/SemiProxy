@@ -36,6 +36,7 @@ private:
     void chooseNext();
     void forward();
     void drop();
+    void sendTo(bool intruder); // or else to the Repeater
 
     CoreClient *m_core;
     QPushButton *m_forward, *m_drop, *m_toggle, *m_all, *m_rules, *m_emptyAction;

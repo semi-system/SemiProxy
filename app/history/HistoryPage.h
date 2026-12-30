@@ -13,7 +13,7 @@ class QMenu;
 class QPushButton;
 class QSplitter;
 class QStackedWidget;
-class HistoryTable;
+class DataTable;
 class QTabWidget;
 class QTimer;
 
@@ -31,6 +31,7 @@ public:
     quint64 currentId() const { return m_id; } // 0 without a selection
     void addToScope(const HistoryRow &row, bool include);
     void sendToRepeater();
+    void sendToIntruder();
     void annotateCurrent(const QString &notes, int color);
 
     MessageLayout messageLayout() const { return m_layout; }
@@ -60,7 +61,7 @@ private:
 
     CoreClient *m_core;
     HistoryModel *m_model;
-    HistoryTable *m_table;
+    DataTable *m_table;
     MessagePane *m_request, *m_response;
     QSplitter *m_split, *m_messages;
     QTabWidget *m_tabs;

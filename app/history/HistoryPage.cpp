@@ -1,6 +1,7 @@
 #include "HistoryPage.h"
 
 #include "CoreClient.h"
+#include "DataTable.h"
 #include "HistoryModel.h"
 #include "MessagePane.h"
 #include "Tokens.h"
@@ -15,12 +16,10 @@
 #include <QLineEdit>
 #include <QMenu>
 #include <QPushButton>
-#include <QScrollBar>
 #include <QSettings>
 #include <QShortcut>
 #include <QSplitter>
 #include <QStackedWidget>
-#include <QStyledItemDelegate>
 #include <QTabWidget>
 #include <QTableView>
 #include <QTimer>
@@ -31,28 +30,8 @@
 
 using namespace Qt::StringLiterals;
 
-class HistoryTable : public QTableView
-{
-public:
-    using QTableView::updateGeometries;
-};
-
 // From here on a response that is still arriving is not shown again until it is complete.
 static const quint64 LARGE = 5 << 20;
-
-// The chosen row keeps the colours of its text.
-class RowDelegate : public QStyledItemDelegate
-{
-public:
-    using QStyledItemDelegate::QStyledItemDelegate;
-
-protected:
-    void initStyleOption(QStyleOptionViewItem *option, const QModelIndex &index) const override
-    {
-        QStyledItemDelegate::initStyleOption(option, index);
-        option->palette.setBrush(QPalette::HighlightedText, option->palette.brush(QPalette::Text));
-    }
-};
 
 // A menu of things that can be on or off, on a button that tells how many are on.
 static QPushButton *bitButton(const QString &name, const QStringList &choices)
@@ -77,7 +56,7 @@ static quint8 bitsOf(const QPushButton *button)
 }
 
 HistoryPage::HistoryPage(CoreClient *core, QWidget *parent)
-    : QWidget(parent), m_core(core), m_model(new HistoryModel(core, this)), m_table(new HistoryTable), m_request(new MessagePane(tr("Request"))),
+    : QWidget(parent), m_core(core), m_model(new HistoryModel(core, this)), m_table(new DataTable), m_request(new MessagePane(tr("Request"))),
       m_response(new MessagePane(tr("Response"))), m_split(new QSplitter(Qt::Vertical)), m_messages(new QSplitter), m_tabs(new QTabWidget),
       m_stack(new QStackedWidget), m_bar(new QWidget), m_text(new QLineEdit), m_count(new QLabel), m_problem(new QLabel), m_emptyText(new QLabel),
       m_typing(new QTimer(this)), m_reload(new QTimer(this))
@@ -172,10 +151,12 @@ HistoryPage::HistoryPage(CoreClient *core, QWidget *parent)
     });
     for (MessagePane *pane : {m_request, m_response}) {
         connect(pane, &MessagePane::menuWanted, this, [this](QMenu *menu) {
+            menu->addAction(tr("Send to Intruder") + u'\t' + tr("Ctrl+I"), this, &HistoryPage::sendToIntruder)->setEnabled(m_id != 0);
             menu->addAction(tr("Send to Repeater") + u'\t' + tr("Ctrl+R"), this, &HistoryPage::sendToRepeater)->setEnabled(m_id != 0);
         });
     }
     connect(new QShortcut(Qt::CTRL | Qt::Key_R, this), &QShortcut::activated, this, &HistoryPage::sendToRepeater);
+    connect(new QShortcut(Qt::CTRL | Qt::Key_I, this), &QShortcut::activated, this, &HistoryPage::sendToIntruder);
     connect(core, &CoreClient::failed, this, [this](quint64 request) {
         if (request == m_requestLoad || request == m_responseLoad)
             loaded();
@@ -267,23 +248,7 @@ void HistoryPage::makeBar()
 void HistoryPage::makeTable()
 {
     m_table->setModel(m_model);
-    m_table->setItemDelegate(new RowDelegate(m_table));
-    m_table->setSelectionBehavior(QTableView::SelectRows);
-    m_table->setSelectionMode(QTableView::SingleSelection);
-    m_table->setShowGrid(false);
-    m_table->setWordWrap(false);
-    m_table->setTabKeyNavigation(false);
-    m_table->setHorizontalScrollMode(QTableView::ScrollPerPixel);
-    m_table->setContextMenuPolicy(Qt::CustomContextMenu);
-    m_table->verticalHeader()->hide();
-    m_table->verticalHeader()->setSectionResizeMode(QHeaderView::Fixed);
-    m_table->verticalHeader()->setMinimumSectionSize(tokens().rowHeight);
-    m_table->verticalHeader()->setDefaultSectionSize(tokens().rowHeight);
-
     QHeaderView *header = m_table->horizontalHeader();
-    header->setHighlightSections(false);
-    header->setSectionsMovable(true);
-    header->setMinimumSectionSize(36);
     const QList<int> widths{58, 175, 84, 262, 82, 78, 78, 84, 74, 112, 96, 72, 96, 74};
     for (int i = 0; i < HistoryModel::Columns; ++i)
         header->resizeSection(i, widths[i]);
@@ -304,15 +269,13 @@ void HistoryPage::makeTable()
 
 void HistoryPage::rememberView()
 {
-    const QScrollBar *bar = m_table->verticalScrollBar();
-    m_atEnd = bar->maximum() > 0 && bar->value() == bar->maximum();
-    m_top = bar->value() > 0 ? m_model->row(m_table->rowAt(0)).id : 0;
+    m_atEnd = m_table->isAtEnd();
+    m_top = m_table->topRow() >= 0 ? m_model->row(m_table->topRow()).id : 0;
 }
 
 // Whoever looks at the end wants to see what comes, and everybody else what they were looking at.
 void HistoryPage::restoreView()
 {
-    m_table->updateGeometries();
     const qint64 chosen = m_id ? m_core->position(m_id) : -1;
     if (chosen >= 0 && m_table->currentIndex().row() != chosen)
         m_table->setCurrentIndex(m_model->index(int(chosen), 0));
@@ -323,9 +286,9 @@ void HistoryPage::restoreView()
         else
             m_table->scrollToTop();
     } else if (m_atEnd && newestLast) {
-        m_table->scrollToBottom();
+        m_table->scrollToTopRow(m_model->rowCount());
     } else if (const qint64 top = m_top ? m_core->position(m_top) : 0; top >= 0) {
-        m_table->verticalScrollBar()->setValue(int(top));
+        m_table->scrollToTopRow(int(top));
     }
 }
 
@@ -456,10 +419,8 @@ void HistoryPage::openMenu(const QPoint &place)
     menu.addAction(tr("Add to scope"), this, [this, row] { addToScope(row, true); });
     menu.addAction(tr("Exclude from scope"), this, [this, row] { addToScope(row, false); });
     menu.addSeparator();
+    menu.addAction(tr("Send to Intruder") + u'\t' + tr("Ctrl+I"), this, &HistoryPage::sendToIntruder);
     menu.addAction(tr("Send to Repeater") + u'\t' + tr("Ctrl+R"), this, &HistoryPage::sendToRepeater);
-    for (const auto &[name, key] : {std::pair(tr("Send to Intruder"), tr("Ctrl+I")),
-                                    std::pair(tr("Send to Comparer"), QString()), std::pair(tr("Send to Decoder"), QString())})
-        menu.addAction(key.isEmpty() ? name : name + u'\t' + key)->setEnabled(false);
     menu.addSeparator();
     menu.addAction(tr("Add notes…"), this, &HistoryPage::editNotes);
     QMenu *colors = menu.addMenu(tr("Highlight"));
@@ -482,6 +443,12 @@ void HistoryPage::sendToRepeater()
 {
     if (m_id)
         m_core->sendToRepeater(m_id, m_editedRequest);
+}
+
+void HistoryPage::sendToIntruder()
+{
+    if (m_id)
+        m_core->sendToIntruder(m_id, m_editedRequest);
 }
 
 void HistoryPage::addToScope(const HistoryRow &row, bool include)

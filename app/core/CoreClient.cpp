@@ -2,6 +2,8 @@
 
 #include "semi_bridge_cxx/lib.h"
 
+#include <QJsonDocument>
+
 #include <exception>
 
 struct CoreClient::Private
@@ -152,6 +154,9 @@ void CoreClient::fetch()
             for (const semi::HeldItem &held : d->core->held())
                 m_held.append({held.id, held.exchange, held.response, text(held.method), text(held.url), held.status, held.length, held.since_ms});
             emit heldChanged();
+            break;
+        case semi::EventKind::AttackChanged:
+            emit attackChanged(item.number);
             break;
         case semi::EventKind::RepeaterDone:
             emit repeaterDone(item.number, item.entry);
@@ -353,6 +358,175 @@ RepeaterEntry CoreClient::repeaterEntry(quint64 id) const
 quint64 CoreClient::loadRepeaterEntry(quint64 id, bool response)
 {
     return d->core->load_entry(id, response);
+}
+
+static rust::String json(const QJsonObject &object)
+{
+    const QByteArray utf8 = QJsonDocument(object).toJson(QJsonDocument::Compact);
+    return rust::String(utf8.constData(), size_t(utf8.size()));
+}
+
+static QJsonObject object(const rust::String &json)
+{
+    return QJsonDocument::fromJson(QByteArray(json.data(), qsizetype(json.size()))).object();
+}
+
+static AttackInfo attackInfo(const semi::AttackItem &item)
+{
+    return {item.id, text(item.name), AttackInfo::Phase(item.phase), item.total, item.sent, item.failed, item.started_ms, text(item.problem),
+            object(item.config)};
+}
+
+static QStringList texts(const rust::Vec<rust::String> &values)
+{
+    QStringList list;
+    for (const rust::String &value : values)
+        list << text(value);
+    return list;
+}
+
+QList<IntruderRequest> CoreClient::intruderTabs() const
+{
+    QList<IntruderRequest> tabs;
+    for (const semi::IntruderItem &tab : d->core->intruder_tabs())
+        tabs.append({tab.id, text(tab.name), object(tab.config)});
+    return tabs;
+}
+
+quint64 CoreClient::addIntruderTab(const QString &name, const QJsonObject &config)
+{
+    quint64 tab = 0;
+    const QString error = attempt([&] { tab = d->core->intruder_add(text(name), json(config)); });
+    if (error.isEmpty())
+        emit intruderTabAdded(tab);
+    else
+        emit storeProblem(error);
+    return tab;
+}
+
+quint64 CoreClient::sendToIntruder(quint64 id, bool edited)
+{
+    quint64 tab = 0;
+    const QString error = attempt([&] { tab = d->core->intruder_from(id, edited); });
+    if (error.isEmpty())
+        emit intruderTabAdded(tab);
+    else
+        emit storeProblem(error);
+    return tab;
+}
+
+void CoreClient::saveIntruderTab(const IntruderRequest &request)
+{
+    if (const QString error = attempt([&] { d->core->intruder_save({request.id, text(request.name), json(request.config)}); }); !error.isEmpty())
+        emit storeProblem(error);
+}
+
+void CoreClient::closeIntruderTab(quint64 tab)
+{
+    if (const QString error = attempt([&] { d->core->intruder_close(tab); }); !error.isEmpty())
+        emit storeProblem(error);
+}
+
+qint64 CoreClient::checkAttack(const QJsonObject &config, QString *error)
+{
+    qint64 total = -1;
+    const QString reason = attempt([&] { total = semi::intruder_check(json(config)); });
+    if (error)
+        *error = reason;
+    return total;
+}
+
+QJsonObject CoreClient::attackConfig(const Target &target, const QByteArray &request)
+{
+    return object(semi::intruder_config(targetItem(target), slice(request)));
+}
+
+QByteArray CoreClient::autoMark(const QByteArray &request)
+{
+    return bytes(semi::auto_mark(slice(request)));
+}
+
+QByteArray CoreClient::clearMarks(const QByteArray &request)
+{
+    return bytes(semi::clear_marks(slice(request)));
+}
+
+QStringList CoreClient::hashNames()
+{
+    return texts(semi::hash_names());
+}
+
+quint64 CoreClient::startAttack(const QString &name, const QJsonObject &config, QString *error)
+{
+    quint64 id = 0;
+    const QString reason = attempt([&] { id = d->core->attack_start(text(name), json(config)); });
+    if (error)
+        *error = reason;
+    return id;
+}
+
+void CoreClient::setAttackPhase(quint64 id, AttackInfo::Phase phase)
+{
+    d->core->attack_set_phase(id, semi::PhaseItem(phase));
+}
+
+QList<AttackInfo> CoreClient::attacks() const
+{
+    QList<AttackInfo> attacks;
+    for (const semi::AttackItem &item : d->core->attacks())
+        attacks.append(attackInfo(item));
+    return attacks;
+}
+
+AttackInfo CoreClient::attack(quint64 id) const
+{
+    AttackInfo info;
+    attempt([&] { info = attackInfo(d->core->attack(id)); });
+    return info;
+}
+
+void CoreClient::openAttack(quint64 id)
+{
+    attempt([&] { d->core->attack_open(id); });
+}
+
+void CoreClient::closeAttack(quint64 id)
+{
+    d->core->attack_close(id);
+}
+
+void CoreClient::deleteAttack(quint64 id)
+{
+    if (const QString error = attempt([&] { d->core->attack_delete(id); }); !error.isEmpty())
+        emit storeProblem(error);
+}
+
+void CoreClient::orderResults(quint64 id, ResultOrder order, bool descending, const QString &words)
+{
+    d->core->attack_view(id, semi::ResultColumnItem(order), descending, text(words));
+}
+
+qint64 CoreClient::resultCount(quint64 id) const
+{
+    return qint64(d->core->attack_count(id));
+}
+
+QList<AttackResult> CoreClient::resultPage(quint64 id, qint64 from, int count) const
+{
+    QList<AttackResult> results;
+    for (const semi::ResultItem &item : d->core->attack_page(id, quint64(std::max<qint64>(0, from)), quint32(std::max(0, count)))) {
+        AttackResult result{item.number, item.position, texts(item.payloads), item.status, item.length, int(item.duration_ms),
+                            item.first_byte_ms, text(item.error), {}, texts(item.extracts)};
+        for (const bool match : item.matches)
+            result.matches.append(match);
+        results.append(result);
+    }
+    return results;
+}
+
+quint64 CoreClient::loadResult(quint64 id, quint64 number, bool response)
+{
+    return d->core->load_result(id, number, response);
 }
 
 QByteArray CoreClient::encode(Codec codec, const QByteArray &value)

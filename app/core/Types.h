@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QByteArray>
+#include <QJsonObject>
 #include <QList>
 #include <QString>
 
@@ -128,6 +129,45 @@ struct SendOptions
     bool closeConnection = false;
     Redirects redirects = Redirects::Never;
 };
+
+// An attack that is being prepared. The configuration is JSON, as the core reads and writes it.
+struct IntruderRequest
+{
+    quint64 id = 0; // of its tab
+    QString name;
+    QJsonObject config;
+};
+
+struct AttackInfo
+{
+    enum Phase { Running, Paused, Done, Stopped };
+
+    quint64 id = 0; // 0 if there is none
+    QString name;
+    Phase phase = Stopped;
+    qint64 total = -1; // -1 if it cannot be counted
+    quint64 sent = 0, failed = 0;
+    qint64 startedMs = 0;
+    QString problem;
+    QJsonObject config;
+};
+
+struct AttackResult
+{
+    quint64 number = 0;
+    int position = -1; // -1 if it is not a sniper
+    QStringList payloads;
+    int status = 0; // 0 without an answer
+    quint64 length = 0;
+    int durationMs = 0;
+    qint64 firstByteMs = -1;
+    QString error;
+    QList<bool> matches;
+    QStringList extracts;
+};
+
+// The same order as in the core.
+enum class ResultOrder { Number, Payload, Position, Status, Length, Duration, Error, Matches, Extracts };
 
 // The same order as in the core.
 enum class Codec { Url, UrlAll, Html, Base64, Hex, Gzip };

@@ -10,6 +10,7 @@ class BannerBar;
 class CoreClient;
 class HistoryPage;
 class InterceptPage;
+class IntruderPage;
 class RepeaterPage;
 class QFileDialog;
 class QLabel;
@@ -51,7 +52,9 @@ protected:
 private:
     void makeMenus();
     void makeProjectMenu();
+    void makeIntruderMenu();
     void makeRepeaterMenu();
+    void markTab(Tab tab, bool isNew); // that something was put there
     void setTabPage(Tab tab, QWidget *page);
     void connectCore();
     void openSettings();
@@ -71,6 +74,7 @@ private:
     HistoryPage *m_history = nullptr;
     InterceptPage *m_intercept = nullptr;
     RepeaterPage *m_repeater = nullptr;
+    IntruderPage *m_intruder = nullptr;
     AppSettings m_settings;
     FilePicker m_pickFile;
     QTabWidget *m_tabs;

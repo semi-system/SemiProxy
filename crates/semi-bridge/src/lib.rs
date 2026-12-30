@@ -10,6 +10,10 @@ use semi_core::browser::find_browsers as all_browsers;
 use semi_core::codec::Codec;
 use semi_core::engine::{Engine, Event, MessageView};
 use semi_core::filter::{Column, Filter, Sort};
+use semi_core::intruder::attack::Kind;
+use semi_core::intruder::payloads::{PayloadSet, Source};
+use semi_core::intruder::runner::{self, AttackInfo, Config, Phase, ResultColumn, ResultRow};
+use semi_core::intruder::template;
 use semi_core::proxy::intercept::{Held, InterceptConfig, Verdict};
 use semi_core::repeater::Tab;
 use semi_core::sample;
@@ -198,6 +202,61 @@ mod ffi {
         redirects: RedirectItem,
     }
 
+    struct IntruderItem {
+        id: u64,
+        name: String,
+        /// JSON, as `semi_core::intruder::runner::Config` reads and writes it.
+        config: String,
+    }
+
+    enum PhaseItem {
+        Running,
+        Paused,
+        Done,
+        Stopped,
+    }
+
+    struct AttackItem {
+        id: u64,
+        name: String,
+        phase: PhaseItem,
+        /// -1 if it cannot be counted.
+        total: i64,
+        sent: u64,
+        failed: u64,
+        started_ms: i64,
+        problem: String,
+        config: String,
+    }
+
+    struct ResultItem {
+        number: u64,
+        /// -1 if it is not a sniper.
+        position: i32,
+        payloads: Vec<String>,
+        status: u16,
+        length: u64,
+        duration_ms: u32,
+        /// -1 without an answer.
+        first_byte_ms: i64,
+        error: String,
+        matches: Vec<bool>,
+        extracts: Vec<String>,
+    }
+
+    /// The columns of the results that can be sorted by.
+    enum ResultColumnItem {
+        Number,
+        Payload,
+        Position,
+        Status,
+        Length,
+        Duration,
+        Error,
+        Matches,
+        Extracts,
+    }
+
     enum CodecItem {
         Url,
         UrlAll,
@@ -271,6 +330,32 @@ mod ffi {
         fn repeater_entry(self: &Core, id: u64) -> Result<EntryItem>;
         fn load_entry(self: &Core, id: u64, response: bool) -> u64;
 
+        fn intruder_tabs(self: &Core) -> Vec<IntruderItem>;
+        /// Without a name it gets the next number.
+        fn intruder_add(self: &Core, name: &str, config: &str) -> Result<u64>;
+        fn intruder_from(self: &Core, id: u64, edited: bool) -> Result<u64>;
+        fn intruder_save(self: &Core, tab: &IntruderItem) -> Result<()>;
+        fn intruder_close(self: &Core, id: u64) -> Result<()>;
+        /// How many requests it will send, or -1 if that cannot be counted. Fails if it cannot start.
+        fn intruder_check(config: &str) -> Result<i64>;
+        /// For a request that may be worth attacking. Marks are set by themselves.
+        fn intruder_config(target: TargetItem, request: &[u8]) -> String;
+        fn auto_mark(request: &[u8]) -> Vec<u8>;
+        fn clear_marks(request: &[u8]) -> Vec<u8>;
+        fn hash_names() -> Vec<String>;
+
+        fn attack_start(self: &Core, name: &str, config: &str) -> Result<u64>;
+        fn attack_set_phase(self: &Core, id: u64, phase: PhaseItem);
+        fn attacks(self: &Core) -> Vec<AttackItem>;
+        fn attack(self: &Core, id: u64) -> Result<AttackItem>;
+        fn attack_open(self: &Core, id: u64) -> Result<()>;
+        fn attack_close(self: &Core, id: u64);
+        fn attack_delete(self: &Core, id: u64) -> Result<()>;
+        fn attack_view(self: &Core, id: u64, column: ResultColumnItem, descending: bool, text: &str);
+        fn attack_count(self: &Core, id: u64) -> u64;
+        fn attack_page(self: &Core, id: u64, from: u64, count: u32) -> Vec<ResultItem>;
+        fn load_result(self: &Core, id: u64, number: u64, response: bool) -> u64;
+
         fn encode(codec: CodecItem, bytes: &[u8]) -> Vec<u8>;
         fn decode(codec: CodecItem, bytes: &[u8]) -> Result<Vec<u8>>;
 
@@ -280,8 +365,8 @@ mod ffi {
 }
 
 use ffi::{
-    BrowserItem, CodecItem, ColumnItem, EntryItem, EventItem, EventKind, FilterItem, HeldItem, InterceptItem, ListenItem, RedirectItem,
-    RowItem, ScopeItem, SendItem, StateItem, TabItem, TargetItem,
+    AttackItem, BrowserItem, CodecItem, ColumnItem, EntryItem, EventItem, EventKind, FilterItem, HeldItem, InterceptItem, IntruderItem,
+    ListenItem, PhaseItem, RedirectItem, ResultColumnItem, ResultItem, RowItem, ScopeItem, SendItem, StateItem, TabItem, TargetItem,
 };
 
 struct Waker(UniquePtr<ffi::UiWaker>);
@@ -545,6 +630,90 @@ impl Core {
         guard(|| self.0.load_entry(id, side(response))).unwrap_or(0)
     }
 
+    fn intruder_tabs(&self) -> Vec<IntruderItem> {
+        let item = |tab: runner::Tab| IntruderItem { id: tab.id, name: tab.name, config: tab.config.to_json() };
+        guard(|| self.0.intruder_tabs().into_iter().map(item).collect()).unwrap_or_default()
+    }
+
+    fn intruder_add(&self, name: &str, config: &str) -> Result<u64, String> {
+        let config = Config::from_json(config)?;
+        guarded(|| self.0.intruder_add(Some(name).filter(|name| !name.is_empty()), &config))
+    }
+
+    fn intruder_from(&self, id: u64, edited: bool) -> Result<u64, String> {
+        guarded(|| self.0.intruder_from(id, version(edited)))
+    }
+
+    fn intruder_save(&self, tab: &IntruderItem) -> Result<(), String> {
+        let config = Config::from_json(&tab.config)?;
+        guarded(|| self.0.intruder_save(tab.id, &tab.name, &config))
+    }
+
+    fn intruder_close(&self, id: u64) -> Result<(), String> {
+        guarded(|| self.0.intruder_close(id))
+    }
+
+    fn attack_start(&self, name: &str, config: &str) -> Result<u64, String> {
+        let config = Config::from_json(config)?;
+        guarded(|| self.0.attack_start(name, &config))
+    }
+
+    fn attack_set_phase(&self, id: u64, phase: PhaseItem) {
+        let phase = match phase {
+            PhaseItem::Running => Phase::Running,
+            PhaseItem::Paused => Phase::Paused,
+            _ => Phase::Stopped,
+        };
+        let _ = guard(|| self.0.attack_set_phase(id, phase));
+    }
+
+    fn attacks(&self) -> Vec<AttackItem> {
+        guard(|| self.0.attacks().into_iter().map(attack_item).collect()).unwrap_or_default()
+    }
+
+    fn attack(&self, id: u64) -> Result<AttackItem, String> {
+        guard(|| self.0.attack(id))?.map(attack_item).ok_or_else(|| "The attack is gone".to_owned())
+    }
+
+    fn attack_open(&self, id: u64) -> Result<(), String> {
+        guarded(|| self.0.attack_open(id))
+    }
+
+    fn attack_close(&self, id: u64) {
+        let _ = guard(|| self.0.attack_close(id));
+    }
+
+    fn attack_delete(&self, id: u64) -> Result<(), String> {
+        guarded(|| self.0.attack_delete(id))
+    }
+
+    fn attack_view(&self, id: u64, column: ResultColumnItem, descending: bool, text: &str) {
+        let column = match column {
+            ResultColumnItem::Payload => ResultColumn::Payload,
+            ResultColumnItem::Position => ResultColumn::Position,
+            ResultColumnItem::Status => ResultColumn::Status,
+            ResultColumnItem::Length => ResultColumn::Length,
+            ResultColumnItem::Duration => ResultColumn::Duration,
+            ResultColumnItem::Error => ResultColumn::Error,
+            ResultColumnItem::Matches => ResultColumn::Matches,
+            ResultColumnItem::Extracts => ResultColumn::Extracts,
+            _ => ResultColumn::Number,
+        };
+        let _ = guard(|| self.0.attack_view(id, column, descending, text));
+    }
+
+    fn attack_count(&self, id: u64) -> u64 {
+        guard(|| self.0.attack_count(id)).unwrap_or(0)
+    }
+
+    fn attack_page(&self, id: u64, from: u64, count: u32) -> Vec<ResultItem> {
+        guard(|| self.0.attack_page(id, from, count).into_iter().map(result_item).collect()).unwrap_or_default()
+    }
+
+    fn load_result(&self, id: u64, number: u64, response: bool) -> u64 {
+        guard(|| self.0.load_result(id, number, side(response))).unwrap_or(0)
+    }
+
     fn add_samples(&self, rows: u32) {
         let _ = guard(|| self.0.block_on(sample::fill(&self.0.store(), rows as usize)));
     }
@@ -592,6 +761,62 @@ fn encode(item: CodecItem, bytes: &[u8]) -> Vec<u8> {
 
 fn decode(item: CodecItem, bytes: &[u8]) -> Result<Vec<u8>, String> {
     guarded(|| semi_core::codec::decode(codec(item), bytes))
+}
+
+fn attack_item(info: AttackInfo) -> AttackItem {
+    AttackItem {
+        id: info.id,
+        name: info.name,
+        phase: match info.phase {
+            Phase::Running => PhaseItem::Running,
+            Phase::Paused => PhaseItem::Paused,
+            Phase::Done => PhaseItem::Done,
+            Phase::Stopped => PhaseItem::Stopped,
+        },
+        total: info.total.and_then(|total| i64::try_from(total).ok()).unwrap_or(-1),
+        sent: info.sent,
+        failed: info.failed,
+        started_ms: info.started_ms,
+        problem: info.problem.unwrap_or_default(),
+        config: info.config.to_json(),
+    }
+}
+
+fn result_item(row: ResultRow) -> ResultItem {
+    ResultItem {
+        number: row.number,
+        position: row.position.and_then(|position| i32::try_from(position).ok()).unwrap_or(-1),
+        payloads: row.payloads,
+        status: row.status.unwrap_or(0),
+        length: row.length,
+        duration_ms: row.duration_ms,
+        first_byte_ms: row.first_byte_ms.map_or(-1, i64::from),
+        error: row.error.unwrap_or_default(),
+        matches: row.matches,
+        extracts: row.extracts,
+    }
+}
+
+fn intruder_check(config: &str) -> Result<i64, String> {
+    let config = Config::from_json(config)?;
+    Ok(guarded(|| config.check())?.and_then(|total| i64::try_from(total).ok()).unwrap_or(-1))
+}
+
+fn intruder_config(target: TargetItem, request: &[u8]) -> String {
+    let nothing = PayloadSet::new(Source::List { items: Vec::new() });
+    Config::new(target_of(&target), template::auto_mark(request), Kind::Sniper, vec![nothing]).to_json()
+}
+
+fn auto_mark(request: &[u8]) -> Vec<u8> {
+    guard(|| template::auto_mark(request)).unwrap_or_else(|_| request.to_vec())
+}
+
+fn clear_marks(request: &[u8]) -> Vec<u8> {
+    guard(|| template::clear_marks(request)).unwrap_or_else(|_| request.to_vec())
+}
+
+fn hash_names() -> Vec<String> {
+    semi_core::codec::hash_names().iter().map(|name| (*name).to_owned()).collect()
 }
 
 fn row_item(row: Row) -> RowItem {

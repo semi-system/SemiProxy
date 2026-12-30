@@ -160,6 +160,7 @@ private slots:
         m_core->forward(m_core->held().first().id, QByteArray("GET /changed HTTP/1.1\r\n\r\n"));
         QTRY_COMPARE(m_core->page(0, 1).value(0).state, HistoryRow::Done);
         m_window->showProxyTab(MainWindow::HttpHistory);
+        QTRY_COMPARE(m_core->count(), 1);
         history()->findChild<QTableView *>()->selectRow(0);
         auto *pane = history()->findChild<MessagePane *>(u"requestPane"_s);
         QTRY_VERIFY(pane->editor()->bytes().startsWith("GET /changed"));
@@ -175,6 +176,7 @@ private slots:
     {
         const auto client = visit("/page");
         QTRY_COMPARE(m_core->page(0, 1).value(0).state, HistoryRow::Done);
+        QTRY_COMPARE(m_core->count(), 1);
         history()->findChild<QTableView *>()->selectRow(0);
         QTest::keyClick(m_window.get(), Qt::Key_R, Qt::ControlModifier);
         QCOMPARE(repeater()->tabs().size(), 1);

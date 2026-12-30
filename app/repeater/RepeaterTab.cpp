@@ -9,6 +9,7 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLocale>
+#include <QMenu>
 #include <QPushButton>
 #include <QShortcut>
 #include <QSplitter>
@@ -81,6 +82,14 @@ RepeaterTab::RepeaterTab(CoreClient *core, const RepeaterRequest &request, QWidg
     connect(m_forth, &QPushButton::clicked, this, [this] { go(m_at + 1); });
     connect(m_targetButton, &QPushButton::clicked, this, &RepeaterTab::editTarget);
     connect(new QShortcut(Qt::CTRL | Qt::Key_Space, this), &QShortcut::activated, this, &RepeaterTab::send);
+    const auto toIntruder = [this] { m_core->addIntruderTab({}, CoreClient::attackConfig(m_target, m_request->bytes())); };
+    const auto toRepeater = [this] { m_core->addRepeaterTab({0, {}, m_target, m_request->bytes()}); };
+    connect(new QShortcut(Qt::CTRL | Qt::Key_I, this), &QShortcut::activated, this, toIntruder);
+    connect(new QShortcut(Qt::CTRL | Qt::Key_R, this), &QShortcut::activated, this, toRepeater);
+    connect(m_request, &MessagePane::menuWanted, this, [this, toIntruder, toRepeater](QMenu *menu) {
+        menu->addAction(tr("Send to Intruder") + u'\t' + tr("Ctrl+I"), this, toIntruder);
+        menu->addAction(tr("Send to Repeater") + u'\t' + tr("Ctrl+R"), this, toRepeater);
+    });
     connect(core, &CoreClient::messageReady, this, [this](quint64 load, bool, const MessageView &message) {
         if (load == m_requestLoad) {
             m_shown = message.head + message.body;

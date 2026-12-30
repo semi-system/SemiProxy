@@ -57,6 +57,30 @@ public:
     RepeaterEntry repeaterEntry(quint64 id) const;
     quint64 loadRepeaterEntry(quint64 id, bool response);
 
+    QList<IntruderRequest> intruderTabs() const;
+    quint64 addIntruderTab(const QString &name, const QJsonObject &config);
+    quint64 sendToIntruder(quint64 id, bool edited);
+    void saveIntruderTab(const IntruderRequest &request);
+    void closeIntruderTab(quint64 tab);
+    // How many requests it will send, or -1 if that cannot be counted.
+    static qint64 checkAttack(const QJsonObject &config, QString *error);
+    static QJsonObject attackConfig(const Target &target, const QByteArray &request);
+    static QByteArray autoMark(const QByteArray &request);
+    static QByteArray clearMarks(const QByteArray &request);
+    static QStringList hashNames();
+
+    quint64 startAttack(const QString &name, const QJsonObject &config, QString *error);
+    void setAttackPhase(quint64 id, AttackInfo::Phase phase);
+    QList<AttackInfo> attacks() const;
+    AttackInfo attack(quint64 id) const;
+    void openAttack(quint64 id);
+    void closeAttack(quint64 id); // which stops it
+    void deleteAttack(quint64 id);
+    void orderResults(quint64 id, ResultOrder order, bool descending, const QString &text);
+    qint64 resultCount(quint64 id) const;
+    QList<AttackResult> resultPage(quint64 id, qint64 from, int count) const;
+    quint64 loadResult(quint64 id, quint64 number, bool response);
+
     static QByteArray encode(Codec codec, const QByteArray &bytes);
     static QByteArray decode(Codec codec, const QByteArray &bytes, QString *error = nullptr);
 
@@ -93,6 +117,8 @@ signals:
     void interceptChanged(); // the rules, or whether it is on
     void scopeChanged();
     void repeaterTabAdded(quint64 tab);
+    void intruderTabAdded(quint64 tab);
+    void attackChanged(quint64 id);
     void repeaterDone(quint64 tab, quint64 entry);
     void messageReady(quint64 request, bool isResponse, const MessageView &message);
     // Another project is there, and all ids mean something else now. It comes before projectOpened.

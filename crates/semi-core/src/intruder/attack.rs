@@ -37,6 +37,9 @@ pub struct Shot {
     pub request: Vec<u8>,
 }
 
+/// The place that is attacked by a sniper, and the payloads.
+type Filled = (Option<usize>, Vec<Vec<u8>>);
+
 /// All requests of an attack, one after the other.
 pub struct Attack {
     template: Template,
@@ -80,7 +83,7 @@ impl Attack {
         payloads.checked_add(1)
     }
 
-    fn next_payloads(&mut self) -> Option<Result<(Option<usize>, Vec<Vec<u8>>), String>> {
+    fn next_payloads(&mut self) -> Option<Result<Filled, String>> {
         match self.kind {
             Kind::Sniper => loop {
                 if let Some(payload) = self.running[0].next() {
