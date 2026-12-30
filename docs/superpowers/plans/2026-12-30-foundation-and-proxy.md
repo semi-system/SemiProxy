@@ -1,7 +1,5 @@
 # Chặng 0 và 1: Nền và Proxy Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
-
 **Goal:** Một app native trên Windows và Linux: bấm Open browser, lướt web HTTPS, xem lại mọi request và response, kể cả sau khi mở lại project.
 
 **Architecture:** Lõi Rust (`semi-http`, `semi-core`) giữ toàn bộ logic, chạy trên runtime `tokio` riêng và ghi vào SQLite. `semi-bridge` nối lõi với Qt bằng `cxx`. App Qt Widgets chỉ hiển thị: nó được đánh thức, tự lấy sự kiện, rồi hỏi lõi các dòng đang nhìn thấy.

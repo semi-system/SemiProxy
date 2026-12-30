@@ -43,8 +43,18 @@ if(WIN32)
   target_link_libraries(semi_bridge_cxx PUBLIC bcrypt crypt32 ws2_32)
 endif()
 
+qt_add_library(app_theme STATIC app/theme/Tokens.cpp app/theme/Tokens.h app/theme/SemiStyle.cpp app/theme/SemiStyle.h)
+target_include_directories(app_theme PUBLIC app/theme)
+target_link_libraries(app_theme PUBLIC Qt6::Widgets)
+qt_add_resources(app_theme fonts PREFIX /fonts BASE app/fonts FILES
+  app/fonts/JetBrainsMono-Regular.ttf app/fonts/JetBrainsMono-Bold.ttf app/fonts/Inter-Regular.ttf app/fonts/Inter-SemiBold.ttf)
+
+qt_add_library(app_shell STATIC app/shell/MainWindow.cpp app/shell/MainWindow.h)
+target_include_directories(app_shell PUBLIC app/shell)
+target_link_libraries(app_shell PUBLIC app_theme semi_bridge_cxx)
+
 qt_add_executable(semiproxy WIN32 app/main.cpp)
-target_link_libraries(semiproxy PRIVATE semi_bridge_cxx Qt6::Widgets)
+target_link_libraries(semiproxy PRIVATE app_shell)
 
 enable_testing()
 function(app_test name)
@@ -57,6 +67,7 @@ function(app_test name)
 endfunction()
 
 app_test(tst_smoke semi_bridge_cxx)
+app_test(tst_theme app_shell)
 # The application itself, from the command line to the first picture of its window.
 add_test(NAME starts COMMAND semiproxy --data "${CMAKE_BINARY_DIR}/started" --screenshot "${CMAKE_BINARY_DIR}/started.png")
 set_tests_properties(starts PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_FORCE_STDERR_LOGGING=1" TIMEOUT 30)

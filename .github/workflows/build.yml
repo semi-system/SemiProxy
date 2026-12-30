@@ -158,11 +158,16 @@ jobs:
         run: |
           $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
           $env:QT_QPA_PLATFORM = "windows"
-          $picture = "$PWD\pictures\windows.png"
           Expand-Archive package\SemiProxy-windows-x64.zip "$PWD\unpacked"
-          $program = Start-Process -PassThru "$PWD\unpacked\SemiProxy\semiproxy.exe" -ArgumentList "--data", "$PWD\started", "--screenshot", $picture -WorkingDirectory $env:SystemRoot
-          if (-not $program.WaitForExit(60000)) { $program.Kill(); throw "it did not end" }
-          if ($program.ExitCode -or -not (Test-Path $picture)) { throw "it ended with $($program.ExitCode)" }
+          foreach ($theme in "graphite", "paper") {
+            foreach ($scale in "1.0", "1.5") {
+              $picture = "$PWD\pictures\$theme-$scale.png"
+              $program = Start-Process -PassThru "$PWD\unpacked\SemiProxy\semiproxy.exe" -ArgumentList "--data", "$PWD\started", "--theme", $theme, "--scale", $scale, "--screenshot", $picture -WorkingDirectory $env:SystemRoot
+              $null = $program.Handle # Without it the exit code is lost.
+              if (-not $program.WaitForExit(60000)) { $program.Kill(); throw "it did not end" }
+              if ($program.ExitCode -ne 0 -or -not (Test-Path $picture)) { throw "it ended with $($program.ExitCode)" }
+            }
+          }
 
       - name: The package starts on Linux
         if: matrix.name == 'linux'
@@ -170,7 +175,11 @@ jobs:
           mkdir unpacked && tar -xzf package/SemiProxy-linux-x64.tar.gz -C unpacked
           mv qt qt-away # What is packed has to be enough.
           status=0
-          timeout 60 unpacked/SemiProxy/semiproxy --data "$PWD/started" --screenshot pictures/linux.png || status=$?
+          for theme in graphite paper; do
+            for scale in 1.0 1.5; do
+              timeout 60 unpacked/SemiProxy/semiproxy --data "$PWD/started" --theme $theme --scale $scale --screenshot pictures/$theme-$scale.png || status=$?
+            done
+          done
           mv qt-away qt
           exit $status
 

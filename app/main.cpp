@@ -1,6 +1,9 @@
+#include "MainWindow.h"
+#include "Tokens.h"
+
 #include <QApplication>
 #include <QCommandLineParser>
-#include <QMainWindow>
+#include <QSettings>
 #include <QTimer>
 
 using namespace Qt::StringLiterals;
@@ -29,12 +32,20 @@ int main(int argc, char *argv[])
         {u"data"_s, u"Keep everything in <folder> instead of the usual place."_s, u"folder"_s},
         {u"screenshot"_s, u"Save a picture of the window to <file>, then exit."_s, u"file"_s},
         {u"scale"_s, u"Draw everything <factor> times as large."_s, u"factor"_s},
+        {u"theme"_s, u"Start with graphite or paper."_s, u"name"_s},
     });
     parser.process(app);
 
-    QMainWindow window;
-    window.setWindowTitle(u"SemiProxy"_s);
-    window.resize(1440, 860);
+    if (parser.isSet(u"data"_s)) {
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, parser.value(u"data"_s));
+    }
+    Theme theme = rememberedTheme();
+    if (parser.isSet(u"theme"_s))
+        theme = parser.value(u"theme"_s) == u"paper"_s ? Theme::Paper : Theme::Graphite;
+    applyTheme(app, theme);
+
+    MainWindow window;
     window.show();
 
     if (parser.isSet(u"screenshot"_s)) {
