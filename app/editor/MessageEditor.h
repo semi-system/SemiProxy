@@ -3,6 +3,8 @@
 #include <ScintillaEditBase.h>
 
 #include <QByteArray>
+#include <QColor>
+#include <QList>
 
 // Shows and edits a message as the bytes it is. What is not text is shown by its number, and nothing is ever changed on the way
 // in or out.
@@ -19,6 +21,22 @@ public:
     void setBytes(const QByteArray &bytes, bool keepPlace = false);
     QByteArray bytes() const;
     void setReadOnly(bool readOnly);
+
+    // No message, only some text.
+    void setPlain();
+
+    enum MarkKind { Changed, Removed, Added };
+    struct Mark
+    {
+        qsizetype from, to;
+        MarkKind kind;
+    };
+    // Colours behind the text, in the place of those that were there before.
+    void setMarks(const QList<Mark> &marks);
+    static QColor markColor(MarkKind kind);
+    void choose(qsizetype from, qsizetype to); // and shows it
+    qsizetype top() const; // the first position that can be seen
+    void setTop(qsizetype position);
 
     // Marks the next or the previous place, from the other end if there is none on this side. Upper and lower case are the same.
     bool find(const QByteArray &text, bool forward);
@@ -40,4 +58,5 @@ private:
 
     qsizetype m_bodyStart = -1; // unknown until somebody asks
     bool m_loading = false;
+    bool m_plain = false;
 };

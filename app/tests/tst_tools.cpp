@@ -1,6 +1,10 @@
 #include "AppSettings.h"
 #include "BannerBar.h"
+#include "ComparerPage.h"
+#include "CompareWindow.h"
 #include "CoreClient.h"
+#include "DecoderPage.h"
+#include "Handover.h"
 #include "HistoryPage.h"
 #include "InterceptPage.h"
 #include "MainWindow.h"
@@ -380,6 +384,102 @@ private slots:
         QTRY_COMPARE(siteMap()->countText(), u"0"_s);
     }
 
+    // Decoder
+
+    void decodingStepByStep()
+    {
+        auto *page = m_window->findChild<DecoderPage *>();
+        emit handover()->toDecoder("eyJhIjoiJTQxIn0%3D");
+        QVERIFY(m_window->tabTexts().contains(u"Decoder •"_s));
+        m_window->showTab(MainWindow::Decoder);
+        button(page, u"guess"_s)->click();
+        const auto texts = [&] {
+            QByteArrayList texts;
+            for (const DecoderBlock *block : page->blocks())
+                texts << block->bytes();
+            return texts;
+        };
+        QCOMPARE(texts(), QByteArrayList({"eyJhIjoiJTQxIn0%3D", "eyJhIjoiJTQxIn0=", "{\"a\":\"%41\"}", "{\"a\":\"A\"}"}));
+
+        // What is typed goes through all steps.
+        page->setInput("abc");
+        QCOMPARE(page->blocks().size(), 1);
+        page->add(0, {DecoderStep::Encode, Codec::Hex, {}});
+        page->add(1, {DecoderStep::Hash, Codec::Url, u"MD5"_s});
+        MessageEditor *first = page->blocks().first()->editor();
+        first->send(SCI_SETSEL, 0, 3);
+        first->send(SCI_REPLACESEL, 0, sptr_t("\x7f!"));
+        QCOMPARE(texts().mid(0, 2), QByteArrayList({"\x7f!", "7f21"}));
+        QCOMPARE(texts().at(2).size(), 32);
+        page->add(0, {DecoderStep::Decode, Codec::Hex, {}});
+        QCOMPARE(page->blocks().size(), 2);
+        QVERIFY(page->blocks().last()->problemText().startsWith(u"This is not hex"_s));
+        page->setInput("plain");
+        button(page, u"guess"_s)->click();
+        QCOMPARE(page->blocks().size(), 1);
+        QVERIFY(!page->blocks().first()->problemText().isEmpty());
+    }
+
+    void bytesThatAreNoTextStayAsTheyAre()
+    {
+        DecoderPage page;
+        QByteArray all;
+        for (int i = 0; i < 256; ++i)
+            all.append(char(i));
+        page.setInput(all);
+        for (const Codec codec : {Codec::UrlAll, Codec::Base64, Codec::Hex, Codec::Gzip}) {
+            page.add(0, {DecoderStep::Encode, codec, {}});
+            page.add(1, {DecoderStep::Decode, codec, {}});
+            QCOMPARE(page.blocks().last()->bytes(), all);
+        }
+    }
+
+    // Comparer
+
+    void twoMessagesAreCompared()
+    {
+        m_core->addSamples(20);
+        QTRY_COMPARE(m_core->count(), 20);
+        auto *page = m_window->findChild<ComparerPage *>();
+        history()->sendToComparer(3, true);
+        QTRY_COMPARE(page->count(), 1);
+        history()->sendToComparer(5, true);
+        QTRY_COMPARE(page->count(), 2);
+        QVERIFY(m_window->tabTexts().contains(u"Comparer •"_s));
+        m_window->showTab(MainWindow::Comparer);
+        CompareWindow *window = page->compare(true);
+        QTRY_VERIFY(window->statusText().endsWith(u"differences"_s));
+        // The first one is the status.
+        QCOMPARE(window->left()->selection() + window->right()->selection(), "401200");
+        window->go(true);
+        QVERIFY(window->left()->selection() != "401");
+        window->close();
+        emit handover()->toComparer("same");
+        emit handover()->toComparer("same");
+        CompareWindow *same = page->compare(false);
+        QTRY_COMPARE(same->statusText(), u"They are the same"_s);
+        page->findChild<QTableWidget *>(u"second"_s)->selectRow(0);
+        button(page, u"remove"_s)->click();
+        QCOMPARE(page->count(), 3);
+    }
+
+    void bothSidesScrollTogether()
+    {
+        QByteArray left = "start\n", right = "start\n";
+        for (int i = 0; i < 300; ++i) {
+            const QByteArray line = "line " + QByteArray::number(i) + '\n';
+            left += line;
+            right += i < 100 ? "more\n" + line : line;
+        }
+        CompareWindow window(m_core.get(), {u"a"_s, left}, {u"b"_s, right}, true, nullptr);
+        window.show();
+        QTRY_VERIFY(window.statusText().endsWith(u"differences"_s));
+        window.left()->send(SCI_SETFIRSTVISIBLELINE, 201);
+        QTRY_COMPARE(window.right()->send(SCI_GETFIRSTVISIBLELINE), 301);
+        window.right()->send(SCI_SETFIRSTVISIBLELINE, 251);
+        QTRY_COMPARE(window.left()->send(SCI_GETFIRSTVISIBLELINE), 151);
+    }
+
     // Match and replace
 
     void messagesAreChangedByRules()
@@ -476,6 +576,21 @@ private slots:
             replace()->add({true, false, ReplaceRule::Header, {}, u"X-Forwarded-For: 127.0.0.1"_s, false, {}});
             replace()->add({false, true, ReplaceRule::Header, u"^Content-Security-Policy:.*$"_s, {}, true, u"Allow scripts"_s});
             shoot(u"replace"_s);
+            m_window->showTab(MainWindow::Decoder);
+            auto *decoder = m_window->findChild<DecoderPage *>();
+            decoder->setInput("eyJ1c2VyIjoiYWRhIiwicm9sZSI6InVzZXIifQ%3D%3D");
+            decoder->guess(0);
+            shoot(u"decoder"_s);
+            m_window->showTab(MainWindow::Comparer);
+            history()->sendToComparer(5, true);
+            history()->sendToComparer(7, true);
+            QTest::qWait(200);
+            shoot(u"comparer"_s);
+            CompareWindow *compared = m_window->findChild<ComparerPage *>()->compare(true);
+            QTRY_VERIFY(compared->statusText().endsWith(u"differences"_s));
+            QTest::qWait(100);
+            compared->grab().save(folder + u"/compare-"_s + name + u".png"_s);
+            compared->close();
         }
         applyTheme(*qApp, Theme::Graphite);
     }

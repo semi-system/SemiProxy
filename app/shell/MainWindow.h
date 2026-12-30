@@ -7,7 +7,9 @@
 #include <functional>
 
 class BannerBar;
+class ComparerPage;
 class CoreClient;
+class DecoderPage;
 class HistoryPage;
 class InterceptPage;
 class IntruderPage;
@@ -77,6 +79,8 @@ private:
     InterceptPage *m_intercept = nullptr;
     RepeaterPage *m_repeater = nullptr;
     IntruderPage *m_intruder = nullptr;
+    DecoderPage *m_decoder = nullptr;
+    ComparerPage *m_comparer = nullptr;
     AppSettings m_settings;
     FilePicker m_pickFile;
     QTabWidget *m_tabs;

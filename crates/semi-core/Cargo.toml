@@ -19,6 +19,7 @@ openssl.workspace = true
 regex.workspace = true
 rusqlite.workspace = true
 rustls-native-certs.workspace = true
+similar.workspace = true
 tokio.workspace = true
 tokio-openssl.workspace = true
 

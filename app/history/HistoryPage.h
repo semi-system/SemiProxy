@@ -2,6 +2,7 @@
 
 #include "Types.h"
 
+#include <QSet>
 #include <QWidget>
 
 class CoreClient;
@@ -34,6 +35,7 @@ public:
     void setUnder(const QString &url);
     void sendToRepeater();
     void sendToIntruder();
+    void sendToComparer(quint64 id, bool response);
     void annotateCurrent(const QString &notes, int color);
 
     MessageLayout messageLayout() const { return m_layout; }
@@ -82,6 +84,7 @@ private:
     quint64 m_top = 0;       // the first row that can be seen, while the rows change
     bool m_atEnd = false;
     bool m_newOrder = false; // the user has asked for other rows or another order
+    QSet<quint64> m_toComparer;
     quint64 m_requestLoad = 0, m_responseLoad = 0;
     bool m_editedRequest = true, m_editedResponse = true; // which version is shown, if there are two
     HistoryRow m_shown;       // the row as it was when its messages were loaded

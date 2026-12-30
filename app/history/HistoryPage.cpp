@@ -2,6 +2,7 @@
 
 #include "CoreClient.h"
 #include "DataTable.h"
+#include "Handover.h"
 #include "HistoryModel.h"
 #include "MessagePane.h"
 #include "Tokens.h"
@@ -129,6 +130,8 @@ HistoryPage::HistoryPage(CoreClient *core, RowTable table, QWidget *parent)
             m_reload->start();
     });
     connect(core, &CoreClient::messageReady, this, [this](quint64 request, bool, const MessageView &message) {
+        if (m_toComparer.remove(request))
+            emit handover()->toComparer(message.head + message.pretty);
         // Only the last ones that were asked for: the user may have gone on already.
         const auto which = m_sameRow ? MessagePane::SameMessage : MessagePane::AnotherMessage;
         if (request == m_requestLoad) {
@@ -446,6 +449,8 @@ void HistoryPage::openMenu(const QPoint &place)
     menu.addSeparator();
     menu.addAction(tr("Send to Intruder") + u'\t' + tr("Ctrl+I"), this, &HistoryPage::sendToIntruder);
     menu.addAction(tr("Send to Repeater") + u'\t' + tr("Ctrl+R"), this, &HistoryPage::sendToRepeater);
+    menu.addAction(tr("Send to Comparer (request)"), this, [this, row] { sendToComparer(row.id, false); });
+    menu.addAction(tr("Send to Comparer (response)"), this, [this, row] { sendToComparer(row.id, true); });
     menu.addSeparator();
     menu.addAction(tr("Add notes…"), this, &HistoryPage::editNotes);
     QMenu *colors = menu.addMenu(tr("Highlight"));
@@ -468,6 +473,11 @@ void HistoryPage::sendToRepeater()
 {
     if (m_id)
         m_core->sendToRepeater(m_id, m_editedRequest);
+}
+
+void HistoryPage::sendToComparer(quint64 id, bool response)
+{
+    m_toComparer << m_core->loadMessage(id, response, true);
 }
 
 void HistoryPage::sendToIntruder()

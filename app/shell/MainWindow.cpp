@@ -1,7 +1,10 @@
 #include "MainWindow.h"
 
 #include "BannerBar.h"
+#include "ComparerPage.h"
 #include "CoreClient.h"
+#include "DecoderPage.h"
+#include "Handover.h"
 #include "HistoryPage.h"
 #include "InterceptPage.h"
 #include "IntruderPage.h"
@@ -124,6 +127,18 @@ void MainWindow::connectCore()
     connect(m_core, &CoreClient::repeaterTabAdded, this, [this] { markTab(Repeater, true); });
     connect(m_core, &CoreClient::intruderTabAdded, this, [this] { markTab(Intruder, true); });
     connect(m_tabs, &QTabWidget::currentChanged, this, [this](int tab) { markTab(Tab(tab), false); });
+    m_decoder = new DecoderPage;
+    setTabPage(Decoder, m_decoder);
+    m_comparer = new ComparerPage(m_core);
+    setTabPage(Comparer, m_comparer);
+    connect(handover(), &Handover::toDecoder, this, [this](const QByteArray &bytes) {
+        m_decoder->setInput(bytes);
+        markTab(Decoder, true);
+    });
+    connect(handover(), &Handover::toComparer, this, [this](const QByteArray &bytes) {
+        m_comparer->add(bytes);
+        markTab(Comparer, true);
+    });
     m_siteMap = new SiteMapPage(m_core);
     auto *target = new QTabWidget;
     target->setObjectName(u"target"_s);
@@ -502,7 +517,8 @@ void MainWindow::makeMenus()
         }
     }
     view->addSeparator();
-    for (const auto &[tab, key] : {std::pair(Target, Qt::Key_T), std::pair(Proxy, Qt::Key_P), std::pair(Intruder, Qt::Key_I), std::pair(Repeater, Qt::Key_R)})
+    for (const auto &[tab, key] : {std::pair(Target, Qt::Key_T), std::pair(Proxy, Qt::Key_P), std::pair(Intruder, Qt::Key_I), std::pair(Repeater, Qt::Key_R),
+                                   std::pair(Decoder, Qt::Key_D), std::pair(Comparer, Qt::Key_C)})
         view->addAction(tr("Go to %1").arg(m_tabs->tabText(tab)), Qt::CTRL | Qt::SHIFT | key, this, [this, tab] { showTab(tab); });
 
     QMenu *help = menuBar()->addMenu(tr("&Help"));

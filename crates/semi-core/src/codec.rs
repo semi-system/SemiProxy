@@ -71,6 +71,32 @@ pub fn decode(codec: Codec, bytes: &[u8]) -> Result<Vec<u8>, String> {
     }
 }
 
+/// Finds out for itself how something was written, if that can be told.
+pub fn guess(bytes: &[u8]) -> Option<(Codec, Vec<u8>)> {
+    if bytes.starts_with(b"\x1f\x8b") {
+        return decode(Codec::Gzip, bytes).ok().map(|decoded| (Codec::Gzip, decoded));
+    }
+    let coded = |codec| decode(codec, bytes).ok().filter(|decoded| decoded != bytes).map(|decoded| (codec, decoded));
+    let text = bytes.trim_ascii();
+    if text.windows(3).any(|part| part[0] == b'%' && digit(part[1]).is_some() && digit(part[2]).is_some()) {
+        return coded(Codec::Url);
+    }
+    if text.contains(&b'&')
+        && let Some(found) = coded(Codec::Html)
+    {
+        return Some(found);
+    }
+    // A short word can look like either of these.
+    if text.len() < 8 {
+        return None;
+    }
+    let sensible = |(_, decoded): &(Codec, Vec<u8>)| {
+        decoded.starts_with(b"\x1f\x8b")
+            || str::from_utf8(decoded).is_ok_and(|text| !text.chars().any(|sign| sign.is_control() && !"\t\r\n".contains(sign)))
+    };
+    coded(Codec::Hex).filter(sensible).or_else(|| coded(Codec::Base64).filter(sensible))
+}
+
 fn digit(byte: u8) -> Option<u8> {
     char::from(byte).to_digit(16).and_then(|digit| u8::try_from(digit).ok())
 }

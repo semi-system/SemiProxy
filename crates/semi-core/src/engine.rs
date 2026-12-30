@@ -17,6 +17,7 @@ use tokio::task::AbortHandle;
 
 use crate::browser::{self, BrowserError};
 use crate::ca::CertAuthority;
+use crate::compare::{Span, Unit, compare};
 use crate::curl::to_curl;
 use crate::filter::{Cancel, Column, Filter, FilterError, Sort};
 use crate::intruder::attack::Kind;
@@ -38,6 +39,8 @@ const WAKE_EVERY: Duration = Duration::from_millis(33);
 const SORT_EVERY: Duration = Duration::from_secs(1);
 /// How much a compressed body may become to be shown.
 const SHOWN: usize = 64 << 20;
+/// People wait for it.
+const COMPARE_WITHIN: Duration = Duration::from_secs(3);
 const STOP_WITHIN: Duration = Duration::from_secs(4);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,6 +75,11 @@ pub enum Event {
         request: u64,
         side: Side,
         view: MessageView,
+    },
+    /// What is different between two texts.
+    Compared {
+        request: u64,
+        spans: Vec<Span>,
     },
     ProjectOpened {
         request: u64,
@@ -572,6 +580,15 @@ impl Engine {
             };
             let view = MessageView { versions, ..view };
             shared.events.push(Event::MessageReady { request, side, view });
+            Ok(())
+        })
+    }
+
+    /// Ends with [`Event::Compared`].
+    pub fn compare(&self, left: Vec<u8>, right: Vec<u8>, unit: Unit) -> u64 {
+        self.in_background(move |shared, request| {
+            let spans = compare(&left, &right, unit, COMPARE_WITHIN);
+            shared.events.push(Event::Compared { request, spans });
             Ok(())
         })
     }

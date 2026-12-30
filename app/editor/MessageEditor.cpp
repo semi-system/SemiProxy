@@ -12,6 +12,9 @@ using namespace Qt::StringLiterals;
 static const qsizetype LONG_LINE = 1 << 20;
 static const qsizetype LONGEST_HEAD = 1 << 20;
 
+// Below 8 they belong to the library.
+static const int FIRST_MARK = 8;
+
 static int bgr(const QColor &color)
 {
     return color.red() | color.green() << 8 | color.blue() << 16;
@@ -78,6 +81,14 @@ void MessageEditor::applyColors()
     for (const int element : {SC_ELEMENT_SELECTION_BACK, SC_ELEMENT_SELECTION_INACTIVE_BACK, SC_ELEMENT_SELECTION_ADDITIONAL_BACK})
         send(SCI_SETELEMENTCOLOUR, element, opaque(t.sel));
     send(SCI_SETELEMENTCOLOUR, SC_ELEMENT_CARET, opaque(t.ink));
+    for (const MarkKind kind : {Changed, Removed, Added}) {
+        const int indicator = FIRST_MARK + kind;
+        send(SCI_INDICSETSTYLE, indicator, INDIC_FULLBOX);
+        send(SCI_INDICSETUNDER, indicator, 1);
+        send(SCI_INDICSETFORE, indicator, bgr(markColor(kind)));
+        send(SCI_INDICSETALPHA, indicator, 255);
+        send(SCI_INDICSETOUTLINEALPHA, indicator, 255);
+    }
     fitMargin();
 }
 
@@ -154,6 +165,55 @@ QByteArrayView MessageEditor::view(qsizetype from, qsizetype length) const
 QByteArray MessageEditor::bytes() const
 {
     return view(0, send(SCI_GETLENGTH)).toByteArray();
+}
+
+void MessageEditor::setPlain()
+{
+    m_plain = true;
+    send(SCI_SETEOLMODE, SC_EOL_LF);
+}
+
+QColor MessageEditor::markColor(MarkKind kind)
+{
+    // The same as for rows: they are made to have text on them.
+    switch (kind) {
+    case Changed: return highlight(2);
+    case Removed: return highlight(1);
+    case Added: return highlight(4);
+    }
+    return {};
+}
+
+void MessageEditor::setMarks(const QList<Mark> &marks)
+{
+    for (const MarkKind kind : {Changed, Removed, Added}) {
+        send(SCI_SETINDICATORCURRENT, uptr_t(FIRST_MARK + kind));
+        send(SCI_INDICATORCLEARRANGE, 0, send(SCI_GETLENGTH));
+        for (const Mark &mark : marks) {
+            if (mark.kind == kind)
+                send(SCI_INDICATORFILLRANGE, uptr_t(mark.from), mark.to - mark.from);
+        }
+    }
+}
+
+void MessageEditor::choose(qsizetype from, qsizetype to)
+{
+    send(SCI_SETSEL, uptr_t(from), to);
+    send(SCI_SCROLLRANGE, uptr_t(to), from);
+}
+
+qsizetype MessageEditor::top() const
+{
+    return send(SCI_POSITIONFROMPOINT, 0, 0);
+}
+
+void MessageEditor::setTop(qsizetype position)
+{
+    const sptr_t line = send(SCI_LINEFROMPOSITION, uptr_t(position));
+    // A line can be longer than the window is wide.
+    const sptr_t rows = (send(SCI_POINTYFROMPOSITION, 0, position) - send(SCI_POINTYFROMPOSITION, 0, send(SCI_POSITIONFROMLINE, uptr_t(line))))
+                        / std::max<sptr_t>(1, send(SCI_TEXTHEIGHT, uptr_t(line)));
+    send(SCI_SETFIRSTVISIBLELINE, uptr_t(send(SCI_VISIBLEFROMDOCLINE, uptr_t(line)) + rows));
 }
 
 void MessageEditor::setReadOnly(bool readOnly)
@@ -268,7 +328,7 @@ void MessageEditor::colorize(qsizetype end)
         if (size <= 0)
             break;
         send(SCI_STARTSTYLING, uptr_t(from));
-        if (size > LONG_LINE) {
+        if (size > LONG_LINE || m_plain) {
             send(SCI_SETSTYLING, uptr_t(size), Plain);
         } else {
             QByteArray parts(size, char(Plain));

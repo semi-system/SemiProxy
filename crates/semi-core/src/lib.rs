@@ -3,6 +3,7 @@
 pub mod browser;
 pub mod ca;
 pub mod codec;
+pub mod compare;
 pub mod curl;
 pub mod engine;
 pub mod filter;

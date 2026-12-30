@@ -198,6 +198,16 @@ struct SiteItem
     bool requested = false; // itself, and not only something below it
 };
 
+// The same place in two texts, which begins where the one before ends.
+struct CompareSpan
+{
+    // The same order as in the core.
+    enum Kind { Same, Changed, Removed, Added };
+
+    Kind kind = Same;
+    qint64 leftEnd = 0, rightEnd = 0;
+};
+
 struct HistoryFilter
 {
     QString text;

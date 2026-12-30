@@ -76,6 +76,7 @@ public:
     static QByteArray autoMark(const QByteArray &request);
     static QByteArray clearMarks(const QByteArray &request);
     static QStringList hashNames();
+    static QString hash(const QString &name, const QByteArray &bytes); // in hex
 
     quint64 startAttack(const QString &name, const QJsonObject &config, QString *error);
     void setAttackPhase(quint64 id, AttackInfo::Phase phase);
@@ -90,6 +91,9 @@ public:
     quint64 loadResult(quint64 id, quint64 number, bool response);
 
     static QByteArray encode(Codec codec, const QByteArray &bytes);
+    // Finds out how it was encoded, and undoes that.
+    static QByteArray guess(const QByteArray &bytes, Codec *codec, QString *error);
+    quint64 compare(const QByteArray &left, const QByteArray &right, bool words);
     static QByteArray decode(Codec codec, const QByteArray &bytes, QString *error = nullptr);
 
     // Returns what is wrong with an address, or nothing.
@@ -129,6 +133,7 @@ signals:
     void intruderTabAdded(quint64 tab);
     void attackChanged(quint64 id);
     void repeaterDone(quint64 tab, quint64 entry);
+    void compared(quint64 request, const QList<CompareSpan> &spans);
     void messageReady(quint64 request, bool isResponse, const MessageView &message);
     // Another project is there, and all ids mean something else now. It comes before projectOpened.
     void projectChanged();

@@ -1,4 +1,4 @@
-use semi_core::codec::{Codec, decode, encode, hash_names, hashes};
+use semi_core::codec::{Codec, decode, encode, guess, hash_names, hashes};
 
 #[test]
 fn there_and_back() {
@@ -50,4 +50,22 @@ fn hashes_are_right() {
     }
     assert!(hash_names().contains(&"SHA-512") && hash_names().iter().all(|name| hashes(name, b"").is_some()));
     assert_eq!(hashes("nothing", b"abc"), None);
+}
+
+#[test]
+fn it_guesses_how_something_was_written() {
+    let gzip = encode(Codec::Gzip, b"packed");
+    for (text, codec, decoded) in [
+        (&b"a%20b"[..], Codec::Url, &b"a b"[..]),
+        (b"&lt;b&gt;", Codec::Html, b"<b>"),
+        (b"68656c6c6f", Codec::Hex, b"hello"),
+        (b"eyJhIjoxfQ==", Codec::Base64, b"{\"a\":1}"),
+        (&gzip, Codec::Gzip, b"packed"),
+        (&encode(Codec::Base64, &gzip), Codec::Base64, &gzip),
+    ] {
+        assert_eq!(guess(text), Some((codec, decoded.to_vec())), "{}", String::from_utf8_lossy(text));
+    }
+    for plain in ["", "username", "hello world", "a & b", "100%", "12345678", "abcd"] {
+        assert_eq!(guess(plain.as_bytes()), None, "{plain}");
+    }
 }

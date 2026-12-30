@@ -1,6 +1,7 @@
 #include "MessagePane.h"
 
 #include "CoreClient.h"
+#include "Handover.h"
 #include "HexView.h"
 #include "MessageEditor.h"
 #include "Tokens.h"
@@ -206,9 +207,12 @@ void MessagePane::openMenu(const QPoint &place)
 {
     QMenu menu;
     emit menuWanted(&menu);
-    if (!menu.isEmpty())
-        menu.addSeparator();
     const bool chosen = !m_editor->selection().isEmpty();
+    // What is chosen, or otherwise everything as it is shown.
+    const QByteArray shown = chosen ? m_editor->selection() : m_editor->bytes();
+    menu.addAction(tr("Send to Comparer"), this, [shown] { emit handover()->toComparer(shown); })->setEnabled(!shown.isEmpty());
+    menu.addAction(tr("Send to Decoder"), this, [shown] { emit handover()->toDecoder(shown); })->setEnabled(!shown.isEmpty());
+    menu.addSeparator();
     if (m_use == Editor) {
         QMenu *change = menu.addMenu(tr("Convert selection"));
         change->setEnabled(chosen);

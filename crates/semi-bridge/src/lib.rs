@@ -8,6 +8,7 @@ use std::sync::Arc;
 use cxx::UniquePtr;
 use semi_core::browser::find_browsers as all_browsers;
 use semi_core::codec::Codec;
+use semi_core::compare::{Difference, Span, Unit};
 use semi_core::engine::{Engine, Event, MessageView, Table};
 use semi_core::filter::{Column, Filter, Sort};
 use semi_core::intruder::attack::Kind;
@@ -115,6 +116,7 @@ mod ffi {
         RepeaterDone,
         AttackChanged,
         MessageReady,
+        Compared,
         ProjectOpened,
         Failed,
     }
@@ -138,6 +140,21 @@ mod ffi {
         body: Vec<u8>,
         pretty: Vec<u8>,
         listeners: Vec<ListenItem>,
+        spans: Vec<SpanItem>,
+    }
+
+    enum DifferenceItem {
+        Same,
+        Changed,
+        Removed,
+        Added,
+    }
+
+    /// The same place in both texts, with where it ends. It begins where the one before ends.
+    struct SpanItem {
+        difference: DifferenceItem,
+        left_end: u64,
+        right_end: u64,
     }
 
     struct ListenItem {
@@ -370,6 +387,11 @@ mod ffi {
         fn auto_mark(request: &[u8]) -> Vec<u8>;
         fn clear_marks(request: &[u8]) -> Vec<u8>;
         fn hash_names() -> Vec<String>;
+        /// In hex, or nothing if the name is not known.
+        fn hash(name: &str, bytes: &[u8]) -> String;
+        /// Undoes whatever `bytes` seems to be written in. Tells which it was, or fails if it is nothing that can be told.
+        fn guess(bytes: &[u8], codec: &mut CodecItem) -> Result<Vec<u8>>;
+        fn compare(self: &Core, left: &[u8], right: &[u8], words: bool) -> u64;
 
         fn attack_start(self: &Core, name: &str, config: &str) -> Result<u64>;
         fn attack_set_phase(self: &Core, id: u64, phase: PhaseItem);
@@ -392,9 +414,9 @@ mod ffi {
 }
 
 use ffi::{
-    AttackItem, BrowserItem, CodecItem, ColumnItem, EntryItem, EventItem, EventKind, FilterItem, HeldItem, InterceptItem, IntruderItem,
-    ListenItem, PhaseItem, RedirectItem, ResultColumnItem, ResultItem, RowItem, ScopeItem, SendItem, SiteItem, StateItem, TabItem,
-    TableItem, TargetItem,
+    AttackItem, BrowserItem, CodecItem, ColumnItem, DifferenceItem, EntryItem, EventItem, EventKind, FilterItem, HeldItem, InterceptItem,
+    IntruderItem, ListenItem, PhaseItem, RedirectItem, ResultColumnItem, ResultItem, RowItem, ScopeItem, SendItem, SiteItem, SpanItem,
+    StateItem, TabItem, TableItem, TargetItem,
 };
 
 struct Waker(UniquePtr<ffi::UiWaker>);
@@ -486,6 +508,11 @@ impl Core {
 
     fn load_message(&self, id: u64, response: bool, edited: bool) -> u64 {
         guard(|| self.0.load_version(id, side(response), version(edited))).unwrap_or(0)
+    }
+
+    fn compare(&self, left: &[u8], right: &[u8], words: bool) -> u64 {
+        let unit = if words { Unit::Words } else { Unit::Bytes };
+        guard(|| self.0.compare(left.to_vec(), right.to_vec(), unit)).unwrap_or(0)
     }
 
     fn annotate(&self, id: u64, notes: &str, color: u8) {
@@ -864,6 +891,23 @@ fn clear_marks(request: &[u8]) -> Vec<u8> {
     guard(|| template::clear_marks(request)).unwrap_or_else(|_| request.to_vec())
 }
 
+fn hash(name: &str, bytes: &[u8]) -> String {
+    guard(|| semi_core::codec::hashes(name, bytes)).ok().flatten().unwrap_or_default()
+}
+
+fn guess(bytes: &[u8], item: &mut CodecItem) -> Result<Vec<u8>, String> {
+    let (codec, decoded) = guard(|| semi_core::codec::guess(bytes))?.ok_or("This does not look like something that was encoded")?;
+    *item = match codec {
+        Codec::Url => CodecItem::Url,
+        Codec::UrlAll => CodecItem::UrlAll,
+        Codec::Html => CodecItem::Html,
+        Codec::Base64 => CodecItem::Base64,
+        Codec::Hex => CodecItem::Hex,
+        Codec::Gzip => CodecItem::Gzip,
+    };
+    Ok(decoded)
+}
+
 fn hash_names() -> Vec<String> {
     semi_core::codec::hash_names().iter().map(|name| (*name).to_owned()).collect()
 }
@@ -909,6 +953,16 @@ fn table_item(table: Table) -> TableItem {
     }
 }
 
+fn span_item(span: Span) -> SpanItem {
+    let difference = match span.difference {
+        Difference::Same => DifferenceItem::Same,
+        Difference::Changed => DifferenceItem::Changed,
+        Difference::Removed => DifferenceItem::Removed,
+        Difference::Added => DifferenceItem::Added,
+    };
+    SpanItem { difference, left_end: span.left.end as u64, right_end: span.right.end as u64 }
+}
+
 fn event_item(event: Event) -> EventItem {
     let mut item = EventItem {
         kind: EventKind::ViewChanged,
@@ -924,6 +978,7 @@ fn event_item(event: Event) -> EventItem {
         body: Vec::new(),
         pretty: Vec::new(),
         listeners: Vec::new(),
+        spans: Vec::new(),
     };
     match event {
         Event::ViewChanged { table, count } => {
@@ -975,6 +1030,11 @@ fn event_item(event: Event) -> EventItem {
             item.number = request;
             item.response = side == Side::Response;
             (item.head, item.body, item.pretty, item.text) = (head, body, pretty, note);
+        }
+        Event::Compared { request, spans } => {
+            item.kind = EventKind::Compared;
+            item.number = request;
+            item.spans = spans.into_iter().map(span_item).collect();
         }
         Event::ProjectOpened { request, path, temporary } => {
             item.kind = EventKind::ProjectOpened;

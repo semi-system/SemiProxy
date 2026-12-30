@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use semi_core::compare::Unit;
 use semi_core::engine::{Engine, Event, Table};
 use semi_core::filter::{Column, Filter, Sort, status};
 use semi_core::proxy::intercept::{InterceptConfig, Verdict};
@@ -453,6 +454,17 @@ fn the_site_map_has_a_table_of_its_own() {
     opened(&setup, setup.engine.new_project()).unwrap();
     setup.wait(|event| matches!(event, Event::SiteChanged { remade: true }).then_some(()));
     assert!(hosts(false).is_empty());
+}
+
+#[test]
+fn two_texts_are_compared() {
+    let setup = setup();
+    let wanted = setup.engine.compare(b"a 1".to_vec(), b"a 2".to_vec(), Unit::Words);
+    let spans = setup.wait(|event| match event {
+        Event::Compared { request, spans } if request == wanted => Some(spans),
+        _ => None,
+    });
+    assert_eq!(spans.len(), 2);
 }
 
 #[test]

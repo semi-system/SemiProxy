@@ -170,6 +170,13 @@ void CoreClient::fetch()
         case semi::EventKind::MessageReady:
             emit messageReady(item.number, item.response, {bytes(item.head), bytes(item.body), bytes(item.pretty), text(item.text), item.versions});
             break;
+        case semi::EventKind::Compared: {
+            QList<CompareSpan> spans;
+            for (const semi::SpanItem &span : item.spans)
+                spans.append({CompareSpan::Kind(span.difference), qint64(span.left_end), qint64(span.right_end)});
+            emit compared(item.number, spans);
+            break;
+        }
         case semi::EventKind::ProjectOpened:
             if (m_opening.remove(item.number)) {
                 m_counts = {};
@@ -517,6 +524,25 @@ QByteArray CoreClient::clearMarks(const QByteArray &request)
 QStringList CoreClient::hashNames()
 {
     return texts(semi::hash_names());
+}
+
+QString CoreClient::hash(const QString &name, const QByteArray &bytes)
+{
+    return text(semi::hash(text(name), slice(bytes)));
+}
+
+QByteArray CoreClient::guess(const QByteArray &value, Codec *codec, QString *error)
+{
+    QByteArray decoded;
+    auto item = semi::CodecItem::Url;
+    *error = attempt([&] { decoded = bytes(semi::guess(slice(value), item)); });
+    *codec = Codec(item);
+    return decoded;
+}
+
+quint64 CoreClient::compare(const QByteArray &left, const QByteArray &right, bool words)
+{
+    return d->core->compare(slice(left), slice(right), words);
 }
 
 quint64 CoreClient::startAttack(const QString &name, const QJsonObject &config, QString *error)

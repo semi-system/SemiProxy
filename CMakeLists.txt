@@ -76,7 +76,7 @@ qt_add_resources(app_theme fonts PREFIX /fonts BASE app/fonts FILES
   app/fonts/JetBrainsMonoNL-Regular.ttf app/fonts/JetBrainsMonoNL-Bold.ttf app/fonts/Inter-Regular.ttf app/fonts/Inter-SemiBold.ttf)
 
 qt_add_library(app_editor STATIC app/editor/MessageEditor.cpp app/editor/MessageEditor.h app/editor/HexView.cpp app/editor/HexView.h
-  app/editor/MessagePane.cpp app/editor/MessagePane.h)
+  app/editor/MessagePane.cpp app/editor/MessagePane.h app/editor/Handover.cpp app/editor/Handover.h)
 target_include_directories(app_editor PUBLIC app/editor app/core)
 target_link_libraries(app_editor PUBLIC app_theme app_core scintilla)
 
@@ -97,10 +97,12 @@ qt_add_library(app_tools STATIC app/intercept/InterceptPage.cpp app/intercept/In
   app/repeater/RepeaterPage.cpp app/repeater/RepeaterPage.h app/repeater/RepeaterTab.cpp app/repeater/RepeaterTab.h
   app/repeater/TargetDialog.cpp app/repeater/TargetDialog.h app/target/ScopePage.cpp app/target/ScopePage.h
   app/target/SiteMapPage.cpp app/target/SiteMapPage.h app/target/SiteModel.cpp app/target/SiteModel.h
+  app/decoder/DecoderPage.cpp app/decoder/DecoderPage.h app/comparer/ComparerPage.cpp app/comparer/ComparerPage.h
+  app/comparer/CompareWindow.cpp app/comparer/CompareWindow.h
   app/intruder/AttackWindow.cpp app/intruder/AttackWindow.h app/intruder/IntruderPage.cpp app/intruder/IntruderPage.h
   app/intruder/IntruderTab.cpp app/intruder/IntruderTab.h app/intruder/PayloadPanel.cpp app/intruder/PayloadPanel.h
   app/intruder/ResultModel.cpp app/intruder/ResultModel.h)
-target_include_directories(app_tools PUBLIC app/intercept app/repeater app/target app/intruder)
+target_include_directories(app_tools PUBLIC app/intercept app/repeater app/target app/intruder app/decoder app/comparer)
 target_link_libraries(app_tools PUBLIC app_common app_editor app_core app_history)
 
 qt_add_library(app_shell STATIC app/shell/BannerBar.cpp app/shell/BannerBar.h app/shell/MainWindow.cpp app/shell/MainWindow.h)
