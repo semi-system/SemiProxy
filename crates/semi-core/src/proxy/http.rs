@@ -9,7 +9,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, copy_bidirec
 use tokio::time::timeout;
 
 use super::connect::{Place, Server, connect};
-use super::{Connection, Context};
+use super::{Connection, Context, tunnel};
 use crate::store::{Finish, Side, Start, State, Store};
 
 /// How long a client may take to say what it wants.
@@ -49,7 +49,7 @@ struct Answer {
 }
 
 /// An exchange in the store. However it ends, the store gets to know.
-struct Record {
+pub(crate) struct Record {
     store: Arc<Store>,
     id: u64,
     begun: Instant,
@@ -58,7 +58,7 @@ struct Record {
 }
 
 impl Record {
-    async fn begin(store: &Arc<Store>, place: &Place, head: &Head) -> Record {
+    pub(crate) async fn begin(store: &Arc<Store>, place: &Place, head: &Head) -> Record {
         let (method, target, _) = head.request().unwrap_or_default();
         let started = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
         let start = Start {
@@ -89,7 +89,7 @@ impl Record {
         }
     }
 
-    async fn end(mut self, state: State, error: Option<String>) {
+    pub(crate) async fn end(mut self, state: State, error: Option<String>) {
         self.finish.state = state;
         self.finish.error = error;
         let finish = self.finished();
@@ -126,6 +126,9 @@ pub(crate) async fn serve(context: Arc<Context>, mut client: Connection, via: Vi
             Ok(Ok(None) | Err(HeadTrouble::Left)) | Err(_) => return close(client).await,
         };
         let (method, target, _) = head.request().unwrap_or_default();
+        if method == b"CONNECT" && matches!(via, Via::Proxy) {
+            return tunnel::open(context, client, head).await;
+        }
         let method = method.to_vec();
         let (place, head) = match &via {
             Via::Tunnel(place) => (place.clone(), head),
@@ -194,7 +197,7 @@ pub(crate) async fn serve(context: Arc<Context>, mut client: Connection, via: Vi
                 return refuse(client, "502 Bad Gateway", &format!("No answer from {}", place.host), &reason).await;
             }
             Ok((answer, mut server)) if answer.upgraded => {
-                tunnel(&mut client, &mut server.connection).await;
+                copy_both(&mut client, &mut server.connection).await;
                 record.end(State::Done, None).await;
                 return;
             }
@@ -263,7 +266,7 @@ async fn read_head(stream: &mut (impl AsyncRead + Unpin), buffer: &mut Vec<u8>) 
 }
 
 /// How much was added to the buffer. 0 means that no more will come, for whatever reason.
-async fn read_more(stream: &mut (impl AsyncRead + Unpin), buffer: &mut Vec<u8>) -> usize {
+pub(crate) async fn read_more(stream: &mut (impl AsyncRead + Unpin), buffer: &mut Vec<u8>) -> usize {
     buffer.reserve(64 * 1024);
     stream.read_buf(buffer).await.unwrap_or(0)
 }
@@ -401,7 +404,7 @@ fn stays_open(head: &Head) -> bool {
 }
 
 /// Hands on everything in both directions until both sides are done.
-pub(crate) async fn tunnel(client: &mut Connection, server: &mut Connection) {
+pub(crate) async fn copy_both(client: &mut Connection, server: &mut Connection) {
     let ahead = std::mem::take(&mut client.buffer);
     let behind = std::mem::take(&mut server.buffer);
     if server.stream.write_all(&ahead).await.is_ok()

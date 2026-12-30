@@ -2,6 +2,7 @@
 
 mod connect;
 mod http;
+mod tunnel;
 
 use std::io;
 use std::net::SocketAddr;
