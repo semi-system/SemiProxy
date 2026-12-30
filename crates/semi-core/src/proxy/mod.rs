@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpListener;
-use tokio::sync::watch;
+use tokio::sync::{oneshot, watch};
 use tokio::task::{JoinHandle, JoinSet};
 
 use self::intercept::Interceptor;
@@ -126,16 +126,25 @@ pub(crate) struct Connection {
     pub(crate) http2: Option<Trouble>,
     /// Set if another proxy reads every request.
     pub(crate) forward: Option<Forward>,
+    /// Whoever is at the other end of a stream sees it go.
+    pub(crate) _here: Option<oneshot::Sender<()>>,
+    /// The same for this end. Closing alone is not enough, because all that was sent before has to be read first.
+    pub(crate) left: Option<oneshot::Receiver<()>>,
 }
 
 impl Connection {
     fn new(stream: impl Stream + 'static) -> Connection {
-        Connection { stream: Box::new(stream), buffer: Vec::new(), http2: None, forward: None }
+        Connection { stream: Box::new(stream), buffer: Vec::new(), http2: None, forward: None, _here: None, left: None }
     }
 
     /// Why it has closed, if that is known.
     pub(crate) fn trouble(&self) -> Option<String> {
-        self.http2.as_ref()?.lock().unwrap_or_else(PoisonError::into_inner).clone()
+        self.http2.as_ref()?.lock().unwrap_or_else(PoisonError::into_inner).why.clone()
+    }
+
+    /// Whether it is sure that the server has not looked at the request.
+    pub(crate) fn was_refused(&self) -> bool {
+        self.http2.as_ref().is_some_and(|fate| fate.lock().unwrap_or_else(PoisonError::into_inner).refused)
     }
 
     /// A head as it has to be written to it.
@@ -146,7 +155,7 @@ impl Connection {
     /// The same for a whole message.
     pub(crate) fn message(&self, head: &[u8], body: &[u8]) -> Vec<u8> {
         let head = self.head(head);
-        if self.http2.is_some() { [head, in_chunks(body)].concat() } else { [&head, body].concat() }
+        if self.http2.is_some() { [head, in_chunks(body, b"")].concat() } else { [&head, body].concat() }
     }
 }
 

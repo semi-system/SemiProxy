@@ -283,3 +283,81 @@ fn tabs_are_kept_in_the_project() {
     setup.engine.intruder_close(two).unwrap();
     assert_eq!(setup.engine.intruder_tabs().len(), 1);
 }
+
+#[test]
+fn deleting_a_running_attack_leaves_nothing_behind() {
+    let setup = setup();
+    let server = setup.server(Script::Reply(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".to_vec()));
+    let mut endless = config(server.port(), "GET /§x§ HTTP/1.1\r\n\r\n", &[]);
+    endless.sets = vec![PayloadSet::new(Source::Null { count: None })];
+    let first = setup.start(&endless);
+    setup.wait(first, |info| info.sent > 20);
+    setup.engine.attack_delete(first).unwrap();
+    assert!(setup.engine.attacks().is_empty());
+    let second = setup.start(&config(server.port(), "GET /§x§ HTTP/1.1\r\n\r\n", &["a", "b"]));
+    assert_eq!((setup.results(second).len(), setup.info(second).problem), (3, None));
+    let orphans = setup.engine.store().read(|connection| {
+        Ok(connection
+            .query_row("SELECT count(*) FROM attack_result WHERE attack <> ?1", [second.cast_signed()], |row| row.get::<_, i64>(0))?)
+    });
+    assert_eq!(orphans.unwrap(), 0);
+}
+
+#[test]
+fn bodies_are_cut_at_the_limit_of_the_settings() {
+    let setup = setup();
+    setup.engine.set_body_limit(4);
+    let server = setup.server(Script::Reply(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n0123456789".to_vec()));
+    let id = setup.start(&config(server.port(), "GET /§x§ HTTP/1.1\r\n\r\n", &["a"]));
+    setup.results(id);
+    let kept = setup.engine.attack_message(id, 1, Side::Response).unwrap().unwrap();
+    assert_eq!(kept.body, b"0123");
+}
+
+/// Answers the first request of every connection and says nothing to the others. Tells what it was asked for.
+fn tired(answer: &'static str) -> (u16, Arc<std::sync::Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let all = asked.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let (mut stream, all) = (stream.unwrap(), all.clone());
+            std::thread::spawn(move || {
+                let mut first = true;
+                let mut part = [0; 4096];
+                while let Ok(size @ 1..) = stream.read(&mut part) {
+                    all.lock().unwrap().push(String::from_utf8_lossy(&part[..size]).split(' ').nth(1).unwrap().to_owned());
+                    if std::mem::take(&mut first) {
+                        stream.write_all(answer.as_bytes()).unwrap();
+                    }
+                }
+            });
+        }
+    });
+    (port, asked)
+}
+
+#[test]
+fn a_request_without_an_answer_is_not_sent_again() {
+    let setup = setup();
+    let (port, asked) = tired("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+    let config = Config { connections: 1, retries: 0, timeout_s: 1, ..config(port, "GET /§x§ HTTP/1.1\r\n\r\n", &["1"]) };
+    let id = setup.start(&config);
+    let results = setup.results(id);
+    assert!(results[1].error.as_ref().unwrap().contains("No answer within 1 seconds"), "{:?}", results[1]);
+    assert!(results[1].duration_ms < 1500);
+    assert_eq!(*asked.lock().unwrap(), ["/x", "/1"]);
+}
+
+#[test]
+fn every_payload_gets_its_own_answer() {
+    let setup = setup();
+    // It takes the end of the request for another one.
+    let server = setup.server(Script::Reply(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".to_vec()));
+    let request = "POST /§x§ HTTP/1.1\r\nContent-Length: 40\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\nGET /smuggled HTTP/1.1\r\n\r\n";
+    let config = Config { connections: 1, update_length: false, ..config(server.port(), request, &["1", "2", "3"]) };
+    let id = setup.start(&config);
+    setup.results(id);
+    assert_eq!(server.received().len(), 4, "every one on a connection of its own");
+}

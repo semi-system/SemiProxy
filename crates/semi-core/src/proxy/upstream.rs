@@ -36,6 +36,8 @@ impl fmt::Debug for Upstream {
     }
 }
 
+const WRONG: &str = "wants another user name or password";
+
 /// `None` is the direct way.
 pub type Route = Option<Arc<Upstream>>;
 
@@ -45,6 +47,7 @@ pub(crate) struct Forward {
     /// The address without a path.
     base: String,
     credentials: Option<String>,
+    refusal: String,
 }
 
 /// Whether one of the entries means this host.
@@ -65,7 +68,12 @@ pub(crate) fn on_the_way<'a>(route: &'a Route, host: &str) -> Option<&'a Upstrea
 
 impl Forward {
     pub fn new(upstream: &Upstream, base: String) -> Forward {
-        Forward { base, credentials: upstream.credentials() }
+        Forward { base, credentials: upstream.credentials(), refusal: upstream.says(WRONG) }
+    }
+
+    /// What a 407 means, which is not for the client: it knows nothing of this proxy.
+    pub fn refusal(&self) -> String {
+        self.refusal.clone()
     }
 
     /// The head as the proxy wants it. What is no request goes on as it is.
@@ -122,11 +130,7 @@ impl Upstream {
         if status.starts_with('2') {
             return Ok(());
         }
-        Err(Refusal::Said(if status.starts_with("407") {
-            "wants another user name or password".into()
-        } else {
-            format!("did not open the connection: {status}")
-        }))
+        Err(Refusal::Said(if status.starts_with("407") { WRONG.into() } else { format!("did not open the connection: {status}") }))
     }
 
     async fn ask_socks(&self, stream: &mut TcpStream, host: &str, port: u16) -> Result<(), Refusal> {
@@ -146,7 +150,7 @@ impl Upstream {
                 stream.write_all(&[vec![1], text(&self.user)?, text(&self.password)?].concat()).await?;
                 stream.read_exact(&mut answer).await?;
                 if answer[1] != 0 {
-                    return Err(Refusal::Said("wants another user name or password".into()));
+                    return Err(Refusal::Said(WRONG.into()));
                 }
             }
             [5, _] => return Err(Refusal::Said("wants to know who you are. Give it a user name and a password".into())),

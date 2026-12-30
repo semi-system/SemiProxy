@@ -12,6 +12,7 @@ use http::uri::{Authority, PathAndQuery, Scheme};
 use http::{HeaderMap, HeaderName, HeaderValue, Method, Request, Response, StatusCode, Uri};
 use semi_http::{Head, parse_head};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, duplex, split};
+use tokio::sync::oneshot;
 use tokio::task::JoinSet;
 
 use crate::proxy::{Connection, Stream};
@@ -30,11 +31,20 @@ const MAX_STREAMS: u32 = 128;
 const OF_HTTP_1: [&str; 6] = ["connection", "keep-alive", "proxy-connection", "transfer-encoding", "upgrade", "http2-settings"];
 
 /// Why a stream has ended, for those that only see its connection close.
-pub(crate) type Trouble = Arc<Mutex<Option<String>>>;
+pub(crate) type Trouble = Arc<Mutex<Fate>>;
 
-/// A body as it goes inside.
-pub(crate) fn in_chunks(body: &[u8]) -> Vec<u8> {
-    if body.is_empty() { END.to_vec() } else { [format!("{:x}\r\n", body.len()).as_bytes(), body, b"\r\n", END].concat() }
+#[derive(Debug, Default)]
+pub(crate) struct Fate {
+    pub why: Option<String>,
+    /// The server says that it has not looked at the request.
+    pub refused: bool,
+}
+
+/// A body as it goes inside, with the lines that come after it.
+pub(crate) fn in_chunks(body: &[u8], trailers: &[u8]) -> Vec<u8> {
+    let size = format!("{:x}\r\n", body.len());
+    let body: &[&[u8]] = if body.is_empty() { &[] } else { &[size.as_bytes(), body, b"\r\n"] };
+    [body, &[b"0\r\n", trailers, b"\r\n"]].concat().concat()
 }
 
 /// A connection to a server that takes many requests at once.
@@ -69,15 +79,17 @@ impl Session {
     pub fn open(&self) -> Connection {
         let (near, far) = duplex(INSIDE);
         let trouble = Trouble::default();
-        tokio::spawn(run(self.clone(), far, trouble.clone()));
-        Connection { stream: Box::new(near), buffer: Vec::new(), http2: Some(trouble), forward: None }
+        // Nobody has to read or to write to see that the other end is gone.
+        let (here, gone) = oneshot::channel();
+        tokio::spawn(run(self.clone(), far, trouble.clone(), gone));
+        Connection { stream: Box::new(near), buffer: Vec::new(), http2: Some(trouble), forward: None, _here: Some(here), left: None }
     }
 }
 
-async fn run(session: Session, inside: DuplexStream, trouble: Trouble) {
+async fn run(session: Session, inside: DuplexStream, trouble: Trouble, mut gone: oneshot::Receiver<()>) {
     let (mut read, mut write) = split(inside);
     let mut wire = Wire::default();
-    let tell = |text: String| *trouble.lock().unwrap_or_else(PoisonError::into_inner) = Some(text);
+    let tell = |text: String| trouble.lock().unwrap_or_else(PoisonError::into_inner).why = Some(text);
     while let Some(head) = wire.head(&mut read).await {
         let request = match to_request(&head, &session) {
             Ok(request) => request,
@@ -101,12 +113,16 @@ async fn run(session: Session, inside: DuplexStream, trouble: Trouble) {
             biased;
             result = answer(response, &mut write) => result,
             () = sending => return,
+            _ = &mut gone => return,
         };
         match result {
             Ok(()) if whole => {}
             Ok(()) => return,
-            // It was never looked at, and can be sent again.
-            Err(error) if error.is_go_away() || error.reason() == Some(Reason::REFUSED_STREAM) || error.is_io() => return,
+            Err(error) if error.reason() == Some(Reason::REFUSED_STREAM) => {
+                trouble.lock().unwrap_or_else(PoisonError::into_inner).refused = true;
+                return;
+            }
+            Err(error) if error.is_go_away() || error.is_io() => return,
             Err(error) => return tell(format!("The server ended the stream: {error}")),
         }
     }
@@ -231,10 +247,15 @@ pub(crate) async fn serve<Handler: Future<Output = ()> + Send + 'static>(stream:
             next = connection.accept() => match next {
                 Some(Ok((request, respond))) => {
                     let (near, far) = duplex(INSIDE);
-                    let near = Connection { stream: Box::new(near), buffer: Vec::new(), http2: Some(Trouble::default()), forward: None };
+                    let (here, left) = oneshot::channel();
+                    let near = Connection { stream: Box::new(near), buffer: Vec::new(), http2: Some(Trouble::default()), forward: None, _here: None, left: Some(left) };
                     let handled = handle(near);
                     streams.spawn(async move {
-                        tokio::join!(handled, exchange(request, respond, far));
+                        let exchanged = async move {
+                            exchange(request, respond, far).await;
+                            drop(here);
+                        };
+                        tokio::join!(handled, exchanged);
                     });
                 }
                 _ => return,

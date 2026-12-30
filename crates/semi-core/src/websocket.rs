@@ -399,6 +399,9 @@ impl Keeper {
                         last = 0;
                     }
                     let Ok(found) = self.look(&filter, &mut last, &cancel) else { continue };
+                    if cancel.is_cancelled() {
+                        continue; // Another filter is waiting already, and this is only a part.
+                    }
                     let mut shown = self.shown.lock().unwrap_or_else(PoisonError::into_inner);
                     let fresh = std::mem::take(&mut anew);
                     if fresh {
@@ -430,7 +433,7 @@ impl Keeper {
         let mut found = Vec::new();
         while let Some(row) = rows.next()? {
             if cancel.is_cancelled() {
-                break; // Another filter is waiting already.
+                break;
             }
             *last = row.get::<_, i64>(0)?.cast_unsigned();
             if !words.is_empty() || scope.is_some() {

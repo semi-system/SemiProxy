@@ -289,3 +289,28 @@ async fn changes_are_told() {
     tokio::time::timeout(Duration::from_secs(5), told.recv()).await.unwrap().unwrap();
     assert_eq!(setup.interceptor.held().len(), 1);
 }
+
+#[tokio::test]
+async fn what_is_too_large_to_be_held_says_so() {
+    let setup = Setup::new().await;
+    setup.interceptor.configure(InterceptConfig { enabled: true, ..InterceptConfig::default() });
+    // The test server would take its time for so much.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut left = 33 << 20;
+        let mut part = vec![0; 1 << 20];
+        while left > 0 {
+            left -= tokio::io::AsyncReadExt::read(&mut stream, &mut part).await.unwrap().min(left);
+        }
+        tokio::io::AsyncWriteExt::write_all(&mut stream, b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").await.unwrap();
+        std::future::pending::<()>().await;
+    });
+    let mut client = setup.client().await;
+    let head = format!("POST http://{addr}/ HTTP/1.1\r\nContent-Length: {}\r\n\r\n", 33 << 20);
+    tokio::io::AsyncWriteExt::write_all(&mut client, head.as_bytes()).await.unwrap();
+    tokio::io::AsyncWriteExt::write_all(&mut client, &vec![b'x'; 33 << 20]).await.unwrap();
+    let row = setup.row_when(1, semi_core::store::State::Done).await;
+    assert_eq!(row.error.as_deref(), Some("The request was passed on without being held. It is larger than 32 MB"));
+}

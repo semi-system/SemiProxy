@@ -2,8 +2,8 @@
 
 use std::future::poll_fn;
 use std::pin::pin;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::task::Poll;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -12,10 +12,12 @@ use semi_http::{
     response_framing,
 };
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, copy_bidirectional, split};
+use tokio::sync::oneshot;
 use tokio::time::timeout;
 
 use super::connect::{Place, Server, Shared, connect};
 use super::intercept::{Held, Interceptor, LARGEST, Question, Verdict};
+use super::upstream::Forward;
 use super::{Connection, Context, tunnel};
 use crate::http2::{END, in_chunks};
 use crate::store::{Finish, Side, Start, State, Store, kind_of};
@@ -54,6 +56,8 @@ enum Trouble {
         silent: bool,
     },
     NotHttp,
+    /// Another proxy on the way does not let us through.
+    Upstream,
     /// Somebody did not want the client to have the response.
     Dropped,
 }
@@ -103,6 +107,8 @@ pub(crate) struct Record {
     begun: Instant,
     finish: Finish,
     ended: bool,
+    /// What the user should know, although all went well.
+    notes: Mutex<Vec<String>>,
 }
 
 impl Record {
@@ -125,7 +131,16 @@ impl Record {
             verify_error: None,
             duration_ms: 0,
         };
-        Record { store: store.clone(), id: store.begin(start).await, begun: Instant::now(), finish, ended: false }
+        Record { store: store.clone(), id: store.begin(start).await, begun: Instant::now(), finish, ended: false, notes: Mutex::default() }
+    }
+
+    fn note(&self, text: String) {
+        self.notes.lock().unwrap_or_else(PoisonError::into_inner).push(text);
+    }
+
+    fn notes(&self) -> Option<String> {
+        let notes = self.notes.lock().unwrap_or_else(PoisonError::into_inner);
+        (!notes.is_empty()).then(|| notes.join(". "))
     }
 
     fn found(&mut self, server: &Server) {
@@ -266,7 +281,10 @@ pub(crate) async fn serve(context: Arc<Context>, mut client: Connection, via: Vi
 
         let mut reused = true;
         let result = loop {
-            let mut waiting = last.take().filter(|server| reused && server.place == place);
+            // Something else than HTTP cannot go through a proxy that reads every request.
+            let tunnel = outgoing.head.header("Upgrade").is_some();
+            let mut waiting =
+                last.take().filter(|server| reused && server.place == place && !(tunnel && server.connection.forward.is_some()));
             if let Some(server) = &mut waiting
                 && !is_waiting(&mut server.connection).await
             {
@@ -284,7 +302,7 @@ pub(crate) async fn serve(context: Arc<Context>, mut client: Connection, via: Vi
                 },
                 (None, _) => {
                     reused = false;
-                    match connect(&place, None, Offer::Http1, &context.route()).await {
+                    match connect(&place, None, Offer::Http1, &context.route(), tunnel).await {
                         Ok(server) => server,
                         Err(reason) => break Err((State::Failed, reason)),
                     }
@@ -293,11 +311,18 @@ pub(crate) async fn serve(context: Arc<Context>, mut client: Connection, via: Vi
             record.found(&server);
             match relay(&mut client, &mut server.connection, &record, &outgoing, &gate).await {
                 Ok(answer) => break Ok((answer, server)),
-                // It has closed just now, and has not seen this one. A request without a body can simply be sent again.
+                // It has closed just now, and probably has not seen this one. Whatever could change something is only sent again if
+                // the server says so.
                 Err(Trouble::ServerLeft { silent: true })
-                    if reused && matches!(outgoing.body, Body::Ready(_) | Body::Coming(Framing::Empty)) =>
+                    if reused
+                        && matches!(outgoing.body, Body::Ready(_) | Body::Coming(Framing::Empty))
+                        && (server.connection.was_refused() || is_safe(&outgoing)) =>
                 {
                     reused = false;
+                }
+                Err(Trouble::Upstream) => {
+                    let why = server.connection.forward.as_ref().map(Forward::refusal).unwrap_or_default();
+                    break Err((State::Failed, why));
                 }
                 Err(Trouble::Dropped) => {
                     let text = "The response was dropped";
@@ -334,7 +359,8 @@ pub(crate) async fn serve(context: Arc<Context>, mut client: Connection, via: Vi
                 return;
             }
             Ok((answer, server)) => {
-                record.end(if answer.fault.is_some() { State::Failed } else { State::Done }, answer.fault).await;
+                let notes = record.notes();
+                record.end(if answer.fault.is_some() { State::Failed } else { State::Done }, answer.fault.or(notes)).await;
                 if !answer.keep {
                     return close(client).await;
                 }
@@ -348,6 +374,11 @@ enum Prepared {
     Ready { hold_response: bool },
     Dropped,
     Left,
+}
+
+/// A request that only asks for something.
+fn is_safe(outgoing: &Outgoing) -> bool {
+    outgoing.head.request().is_some_and(|(method, ..)| matches!(method, b"GET" | b"HEAD" | b"OPTIONS"))
 }
 
 /// Applies the rules to a request, and lets it wait if somebody wants to see it. Its body is only read here if that is needed, and
@@ -370,9 +401,12 @@ async fn prepare_request(
             let _ = client.stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").await;
             let _ = client.stream.flush().await;
         }
-        whole = gather(&mut client.stream, &mut client.buffer, framing).await;
+        match gather(&mut client.stream, &mut client.buffer, framing).await {
+            Ok(gathered) => whole = Some(gathered),
+            Err(why) => record.note(format!("The request was passed on without {}. {why}", missed(waits))),
+        }
     }
-    let Some((size, original)) = whole else {
+    let Some(Gathered { size, body: original, .. }) = whole else {
         // Only its head can be different.
         if raw != outgoing.head.raw() {
             record.store.edited(record.id, Side::Request, raw.clone(), None).await;
@@ -380,9 +414,10 @@ async fn prepare_request(
         }
         return Prepared::Ready { hold_response: false };
     };
-    let changed = rules.body(Side::Request, &original);
+    let (shown, packing) = open_body(&outgoing.head, &original);
+    let changed = if packing == Packing::Closed { None } else { rules.body(Side::Request, &shown) };
     let mut fit = changed.is_some();
-    let mut body = changed.unwrap_or_else(|| original.clone());
+    let mut body = changed.unwrap_or(shown);
     let mut hold_response = false;
     if waits {
         let content = [raw.as_slice(), &body].concat();
@@ -430,12 +465,18 @@ async fn prepare_request(
     if !original.is_empty() {
         record.store.body(record.id, Side::Request, original).await;
     }
-    let message = fit_length(&[raw, body].concat());
+    let message = [raw, body].concat();
+    let message = fit_length(&if packing == Packing::Opened { remove_header(&message, "Content-Encoding") } else { message });
     let (raw, body) = message_parts(&message);
     record.store.edited(record.id, Side::Request, raw.to_vec(), Some(body.to_vec())).await;
     outgoing.replace_head(raw.to_vec());
     outgoing.body = Body::Ready(body.to_vec());
     Prepared::Ready { hold_response }
+}
+
+/// What did not happen to a message that could not be read in one piece.
+fn missed(waits: bool) -> &'static str {
+    if waits { "being held" } else { "the rules for bodies" }
 }
 
 fn held(record: &Record, side: Side, method: &[u8], url: &str, status: Option<u16>, length: usize) -> Held {
@@ -451,30 +492,57 @@ fn held(record: &Record, side: Side, method: &[u8], url: &str, status: Option<u1
     }
 }
 
-/// Reads all of a body, but leaves it in the buffer. Tells how much of the buffer it is, and what it says without its framing.
-async fn gather(stream: &mut (impl AsyncRead + Unpin), buffer: &mut Vec<u8>, framing: Framing) -> Option<(usize, Vec<u8>)> {
+/// All of a body, while it still is in the buffer.
+struct Gathered {
+    /// How much of the buffer it is.
+    size: usize,
+    /// What it says without its framing.
+    body: Vec<u8>,
+    /// The lines that came after it.
+    trailers: Vec<u8>,
+}
+
+/// Fails with the reason if it is too large, or does not end in time.
+async fn gather(stream: &mut (impl AsyncRead + Unpin), buffer: &mut Vec<u8>, framing: Framing) -> Result<Gathered, String> {
+    let too_large = || format!("It is larger than {} MB", LARGEST >> 20);
     if matches!(framing, Framing::Length(length) if length > LARGEST as u64) {
-        return None;
+        return Err(too_large());
     }
     let read = async {
         let mut reader = BodyReader::new(framing);
         let mut body = Vec::new();
         let mut used = 0;
         loop {
-            let progress = reader.feed(&buffer[used..], &mut body).ok()?;
+            let progress = reader.feed(&buffer[used..], &mut body).map_err(describe)?;
             used += progress.consumed;
             if progress.done {
-                return Some((used, body));
+                return Ok(Gathered { size: used, body, trailers: reader.trailers().to_vec() });
             }
             if used > LARGEST {
-                return None;
+                return Err(too_large());
             }
             if read_more(stream, buffer).await == 0 {
-                return reader.end().ok().map(|()| (used, body));
+                return reader.end().map(|()| Gathered { size: used, body, trailers: Vec::new() }).map_err(describe);
             }
         }
     };
-    timeout(GATHER_WITHIN, read).await.ok().flatten()
+    let slow = |_| format!("It did not end within {} seconds", GATHER_WITHIN.as_secs());
+    timeout(GATHER_WITHIN, read).await.map_err(slow).flatten()
+}
+
+/// A body as people can read it, and whether it was compressed. What cannot be opened stays as it is.
+fn open_body(head: &Head, original: &[u8]) -> (Vec<u8>, Packing) {
+    let Some(encoding) = head.header("Content-Encoding") else { return (original.to_vec(), Packing::None) };
+    let decoded = decode_body(Some(encoding), original, LARGEST);
+    if decoded.problem.is_none() { (decoded.bytes, Packing::Opened) } else { (original.to_vec(), Packing::Closed) }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Packing {
+    None,
+    Opened,
+    /// Nobody can tell what is in it, and any change would destroy it.
+    Closed,
 }
 
 /// Decides what happens to a response on its way.
@@ -490,8 +558,8 @@ enum Changed {
     Nothing,
     /// The body is still the same, and can be passed on while it comes.
     Head(Vec<u8>),
-    /// All of it, in place of so much of the buffer.
-    Message(usize, Vec<u8>),
+    /// All of it, in place of so much of the buffer, and what came after the body.
+    Message(usize, Vec<u8>, Vec<u8>),
 }
 
 impl Gate<'_> {
@@ -512,15 +580,18 @@ impl Gate<'_> {
         let text = matches!(kind, "" | "HTML" | "JSON" | "XML" | "text" | "script" | "CSS");
         let waits = !endless && (self.forced || self.interceptor.wants(&Question { side: Side::Response, url: self.url, kind }));
         let rewrites = !endless && text && framing != Framing::Empty && rules.changes_bodies(Side::Response);
-        let whole = if waits || rewrites { gather(server, buffer, framing).await } else { None };
-        let Some((size, original)) = whole else { return Ok(head.map_or(Changed::Nothing, Changed::Head)) };
+        let whole = if waits || rewrites { gather(server, buffer, framing).await.map(Some) } else { Ok(None) };
+        let whole = whole.unwrap_or_else(|why| {
+            record.note(format!("The response was passed on without {}. {why}", missed(waits)));
+            None
+        });
+        let Some(Gathered { size, body: original, trailers }) = whole else {
+            return Ok(head.map_or(Changed::Nothing, Changed::Head));
+        };
 
-        let encoding = answer.header("Content-Encoding");
-        let decoded = decode_body(encoding, &original, LARGEST);
-        // What cannot be opened is shown as it is.
-        let opened = encoding.is_some() && decoded.problem.is_none();
-        let shown = if opened { decoded.bytes } else { original.clone() };
-        let rewritten = if rewrites { rules.body(Side::Response, &shown) } else { None };
+        let (shown, packing) = open_body(answer, &original);
+        let opened = packing == Packing::Opened;
+        let rewritten = if rewrites && packing != Packing::Closed { rules.body(Side::Response, &shown) } else { None };
         let mut message = [head.as_deref().unwrap_or(answer.raw()), rewritten.as_ref().unwrap_or(&shown)].concat();
         let mut fit = rewritten.is_some();
         let mut dropped = false;
@@ -547,12 +618,12 @@ impl Gate<'_> {
         let message = fit_length(&if opened { remove_header(&message, "Content-Encoding") } else { message });
         let (head, body) = message_parts(&message);
         record.store.edited(record.id, Side::Response, head.to_vec(), Some(body.to_vec())).await;
-        Ok(Changed::Message(size, message))
+        Ok(Changed::Message(size, message, trailers))
     }
 }
 
 /// Whether the server is still there and has not said anything that nobody has asked for.
-async fn is_waiting(server: &mut Connection) -> bool {
+pub(crate) async fn is_waiting(server: &mut Connection) -> bool {
     let mut byte = [0; 1];
     let mut read = pin!(server.stream.read(&mut byte));
     // Asked once, without a timer: that would take a whole millisecond for every request.
@@ -624,6 +695,7 @@ async fn relay(
 ) -> Result<Answer, Trouble> {
     let method = outgoing.head.request().map_or(&b"GET"[..], |(method, ..)| method);
     let http2 = server.http2.is_some();
+    let forwarded = server.forward.is_some();
     let first = match &outgoing.body {
         Body::Ready(body) => server.message(&outgoing.raw, body),
         Body::Coming(Framing::Empty) => server.message(&outgoing.raw, &[]),
@@ -640,26 +712,35 @@ async fn relay(
             Body::Coming(framing) => *framing,
             Body::Ready(_) => Framing::Empty,
         });
-        if server_write.write_all(&first).await.is_ok() && server_write.flush().await.is_ok() {
-            loop {
+        let mut part = first;
+        let mut done = false;
+        loop {
+            // The client may leave while the server takes its time.
+            match hand_over(&mut server_write, &part, &mut client_read, &mut client.buffer, &reader, done, &mut client.left).await {
+                Handed::Fine => {}
+                Handed::ServerLeft => break,
+                Handed::ClientLeft => return,
+            }
+            if done {
+                sent.store(true, Ordering::Relaxed);
+                break;
+            }
+            part = loop {
                 let mut body = Vec::new();
-                let Ok(progress) = reader.feed(&client.buffer, &mut body) else { break };
-                if progress.consumed > 0 {
-                    if server_write.write_all(&client.buffer[..progress.consumed]).await.is_err() || server_write.flush().await.is_err() {
-                        break;
-                    }
-                    client.buffer.drain(..progress.consumed);
-                }
+                let Ok(progress) = reader.feed(&client.buffer, &mut body) else { break Vec::new() };
+                done = progress.done;
                 if !body.is_empty() {
                     record.store.body(record.id, Side::Request, body).await;
                 }
-                if progress.done {
-                    sent.store(true, Ordering::Relaxed);
-                    break;
+                if progress.consumed > 0 || done {
+                    break client.buffer.drain(..progress.consumed).collect();
                 }
                 if read_more(&mut client_read, &mut client.buffer).await == 0 {
                     return;
                 }
+            };
+            if part.is_empty() && !done {
+                break; // It makes no sense any more.
             }
         }
         // Nothing is left to do but to notice when the client leaves. Some only have nothing more to say and want the answer. They
@@ -702,6 +783,9 @@ async fn relay(
             Ok(framing) => (framing, None),
             Err(error) => (Framing::UntilClose, Some(describe(error))),
         };
+        if forwarded && answer.status() == Some(407) {
+            return Err(Trouble::Upstream);
+        }
         let open = framing != Framing::UntilClose && stays_open(&outgoing.head) && stays_open(&answer);
         let changed = if answer.status() == Some(101) {
             Changed::Nothing
@@ -709,11 +793,11 @@ async fn relay(
             gate.prepare(&mut server_read, &mut server.buffer, record, &answer, method, framing).await?
         };
         let head = match changed {
-            Changed::Message(size, message) => {
+            Changed::Message(size, message, trailers) => {
                 server.buffer.drain(..size);
                 came.fetch_add(size as u64, Ordering::Relaxed);
                 let (head, body) = message_parts(&message);
-                let body = if to_client { in_chunks(body) } else { body.to_vec() };
+                let body = if to_client { in_chunks(body, &trailers) } else { body.to_vec() };
                 pass_on(&mut client_write, &[head, &body].concat()).await?;
                 return Ok(Answer { keep: open && fault.is_none(), upgraded: None, fault });
             }
@@ -748,6 +832,10 @@ async fn relay(
                 record.store.body(record.id, Side::Response, body).await;
             }
             if done {
+                let trailers = String::from_utf8_lossy(reader.trailers()).trim().replace("\r\n", ", ");
+                if !trailers.is_empty() {
+                    record.note(format!("After the body came: {trailers}"));
+                }
                 break;
             }
             if read_more(&mut server_read, &mut server.buffer).await == 0 {
@@ -762,6 +850,53 @@ async fn relay(
         biased;
         result = receiving => result.map(|answer| Answer { keep: answer.keep && sent.load(Ordering::Relaxed), ..answer }),
         () = sending => Err(Trouble::ClientLeft),
+    }
+}
+
+enum Handed {
+    Fine,
+    ServerLeft,
+    ClientLeft,
+}
+
+/// Writes to a server, and watches the client meanwhile. What comes from it waits in `buffer`.
+async fn hand_over(
+    to: &mut (impl AsyncWrite + Unpin),
+    part: &[u8],
+    from: &mut (impl AsyncRead + Unpin),
+    buffer: &mut Vec<u8>,
+    reader: &BodyReader,
+    done: bool,
+    left: &mut Option<oneshot::Receiver<()>>,
+) -> Handed {
+    if part.is_empty() {
+        return Handed::Fine;
+    }
+    let mut writing = pin!(async {
+        to.write_all(part).await?;
+        to.flush().await
+    });
+    let mut open = true;
+    let mut leaving = pin!(async {
+        match left {
+            Some(left) => drop(left.await),
+            None => std::future::pending().await,
+        }
+    });
+    loop {
+        tokio::select! {
+            biased;
+            () = &mut leaving => return Handed::ClientLeft,
+            written = &mut writing => return if written.is_ok() { Handed::Fine } else { Handed::ServerLeft },
+            size = read_more(from, buffer), if open && buffer.len() < MAX_AHEAD => {
+                open = size > 0;
+                // Some have only said all that they had to say.
+                let complete = done || reader.clone().feed(buffer, &mut Vec::new()).is_ok_and(|progress| progress.done);
+                if !open && !complete {
+                    return Handed::ClientLeft;
+                }
+            }
+        }
     }
 }
 

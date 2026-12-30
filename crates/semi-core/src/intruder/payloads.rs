@@ -2,7 +2,9 @@
 
 use std::fs::File;
 use std::io::{BufRead, BufReader};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
+use std::time::SystemTime;
 
 use regex::bytes::Regex;
 use serde::{Deserialize, Serialize};
@@ -118,7 +120,7 @@ impl PayloadSet {
     pub fn count(&self) -> Result<Option<u64>, String> {
         match &self.source {
             Source::List { items } => Ok(Some(items.len() as u64)),
-            Source::File { .. } => Ok(Some(self.source.open()?.count() as u64)),
+            Source::File { path } => count_lines(path, || Ok(self.source.open()?.count() as u64)).map(Some),
             Source::Numbers { from, to, step, .. } => {
                 let distance = i128::from(*to) - i128::from(*from);
                 let step = i128::from(*step);
@@ -135,6 +137,21 @@ impl PayloadSet {
             Source::Null { count } => Ok(*count),
         }
     }
+}
+
+/// Counts only if the file is another one than the last time: it can be very large, and is asked for again and again.
+fn count_lines(path: &Path, count: impl FnOnce() -> Result<u64, String>) -> Result<u64, String> {
+    static LAST: Mutex<Option<(PathBuf, u64, SystemTime, u64)>> = Mutex::new(None);
+    let about = std::fs::metadata(path).ok().and_then(|about| Some((about.len(), about.modified().ok()?)));
+    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+    if let (Some((known, size, time, lines)), Some((now_size, now_time))) = (&*last, about)
+        && (known.as_path(), *size, *time) == (path, now_size, now_time)
+    {
+        return Ok(*lines);
+    }
+    let lines = count()?;
+    *last = about.map(|(size, time)| (path.to_owned(), size, time, lines));
+    Ok(lines)
 }
 
 const NO_STEP: &str = "The step between two numbers cannot be 0";

@@ -19,6 +19,7 @@ use openssl::x509::{X509Builder, X509NameBuilder};
 use semi_http::{BodyReader, parse_head, request_framing};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
+use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
 use tokio_openssl::SslStream;
 
@@ -56,6 +57,7 @@ pub struct TestServer {
     received: Arc<Mutex<Vec<Vec<u8>>>>,
     names: Arc<Mutex<Vec<Option<String>>>>,
     certificate: Vec<u8>,
+    hang_up: broadcast::Sender<()>,
     task: JoinHandle<()>,
 }
 
@@ -85,9 +87,12 @@ impl TestServer {
         };
         let names = Arc::new(Mutex::new(Vec::new()));
         let (all, seen) = (received.clone(), names.clone());
+        let (hanging_up, _) = broadcast::channel(1);
+        let ends = hanging_up.clone();
         let task = tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
                 let (script, context, all, seen, trailers) = (script.clone(), context.clone(), all.clone(), seen.clone(), trailers.clone());
+                let hang_up = ends.subscribe();
                 tokio::spawn(async move {
                     let _ = stream.set_nodelay(true);
                     match context {
@@ -99,7 +104,7 @@ impl TestServer {
                                 let name = stream.ssl().servername(NameType::HOST_NAME).map(str::to_owned);
                                 seen.lock().expect("no panic elsewhere").push(name);
                                 if stream.ssl().selected_alpn_protocol() == Some(b"h2") {
-                                    http2::serve(stream, script, all, trailers).await;
+                                    http2::serve(stream, script, all, trailers, hang_up).await;
                                 } else {
                                     serve(stream, script, all).await;
                                 }
@@ -109,7 +114,12 @@ impl TestServer {
                 });
             }
         });
-        TestServer { addr, received, names, certificate, task }
+        TestServer { addr, received, names, certificate, hang_up: hanging_up, task }
+    }
+
+    /// Closes all connections that speak HTTP/2.
+    pub fn hang_up(&self) {
+        let _ = self.hang_up.send(());
     }
 
     pub fn addr(&self) -> SocketAddr {

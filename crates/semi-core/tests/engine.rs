@@ -652,3 +652,30 @@ fn a_row_can_go_to_the_repeater() {
     assert_eq!(tabs[1].request, b"GET /edited HTTP/1.1\r\n\r\n");
     assert_eq!(tabs.iter().map(|tab| tab.name.as_str()).collect::<Vec<_>>(), ["1", "2"]);
 }
+
+#[test]
+fn what_was_typed_for_one_project_does_not_go_into_the_next_one() {
+    let setup = setup();
+    let target = Target { host: "a.test".into(), port: 443, tls: true, sni: None };
+    let (first, second) = (setup.folder.path().join("one.semi"), setup.folder.path().join("two.semi"));
+    let tab = setup.engine.repeater_add(None, &target, b"GET /precious HTTP/1.1\r\n\r\n").unwrap();
+    opened(&setup, setup.engine.save_as(&second)).unwrap();
+    opened(&setup, setup.engine.new_project()).unwrap();
+    assert_eq!(setup.engine.repeater_add(None, &target, b"GET /other HTTP/1.1\r\n\r\n").unwrap(), tab);
+    opened(&setup, setup.engine.save_as(&first)).unwrap();
+
+    let wanted = setup.engine.open_project(&second);
+    // It is there already, but nobody has told the interface yet.
+    let begun = Instant::now();
+    while setup.engine.store().path().file_name() != second.file_name() {
+        assert!(begun.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    setup.engine.repeater_save(tab, "1", &target, b"typed too late").unwrap();
+    setup.engine.repeater_close(tab).unwrap();
+    opened(&setup, wanted).unwrap();
+    assert_eq!(setup.engine.repeater_tabs()[0].request, b"GET /precious HTTP/1.1\r\n\r\n");
+    setup.engine.repeater_save(tab, "1", &target, b"in time").unwrap();
+    setup.runtime.block_on(setup.engine.store().flush());
+    assert_eq!(setup.engine.repeater_tabs()[0].request, b"in time");
+}

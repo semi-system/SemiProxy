@@ -85,3 +85,14 @@ fn it_survives_being_stored() {
     assert_eq!(Scope::from_json(&scope.to_json()), Some(scope));
     assert_eq!(Scope::from_json("nonsense"), None);
 }
+
+#[test]
+fn an_expression_is_fast_for_many_addresses() {
+    let rule = ScopeRule { regex: true, ..rule(true, r"^https?://([\w-]+\.)*example\.com(:\d+)?/") };
+    let scope = Scope { rules: vec![rule] };
+    let begun = std::time::Instant::now();
+    for number in 0..20_000 {
+        assert!(scope.contains(&format!("https://a.example.com/{number}")));
+    }
+    assert!(begun.elapsed() < std::time::Duration::from_secs(3), "{:?}", begun.elapsed());
+}

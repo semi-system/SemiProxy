@@ -1,5 +1,8 @@
 //! What the user is working on. Everything else can be hidden and left alone.
 
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
@@ -69,10 +72,26 @@ fn starts(rule: &Address, address: &Address) -> bool {
     host && address.path.starts_with(&rule.path)
 }
 
+/// It is asked for every address, and to compile an expression takes much longer than to use it.
+fn compiled(text: &str) -> Option<Arc<Regex>> {
+    static KNOWN: LazyLock<Mutex<HashMap<String, Option<Arc<Regex>>>>> = LazyLock::new(Mutex::default);
+    let mut known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(regex) = known.get(text) {
+        return regex.clone();
+    }
+    if known.len() > 1000 {
+        known.clear();
+    }
+    // In an `Arc`, because a copy of an expression has to warm up again.
+    let regex = Regex::new(text).ok().map(Arc::new);
+    known.insert(text.to_owned(), regex.clone());
+    regex
+}
+
 impl ScopeRule {
     fn matches(&self, url: &str, address: Option<&Address>) -> bool {
         if self.regex {
-            return Regex::new(&self.text).is_ok_and(|regex| regex.is_match(url));
+            return compiled(&self.text).is_some_and(|regex| regex.is_match(url));
         }
         matches!((parse(&self.text), address), (Some(rule), Some(address)) if starts(&rule, address))
     }

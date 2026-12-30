@@ -97,6 +97,7 @@ async fn both_sides_speak_it_and_it_is_recorded() {
     let head = format!("POST /a?b=1 HTTP/2\r\nhost: localhost:{port}\r\nx-mine: 1\r\ncookie: a=1; b=2\r\n\r\n");
     assert_eq!(String::from_utf8_lossy(&server.received()[0]), format!("{head}hello"));
     let row = setup.row_when(1, State::Done).await;
+    assert_eq!(row.error.as_deref(), Some("After the body came: grpc-status: 0"));
     assert_eq!((row.method.as_str(), row.target.as_str(), row.status, row.length), ("POST", "/a?b=1", Some(200), 2));
     let sent = setup.message(1, Side::Request);
     assert_eq!((String::from_utf8_lossy(&sent.head).into_owned(), sent.body), (head, b"hello".to_vec()));
@@ -250,4 +251,86 @@ async fn requests_by_hand() {
     let target = Target { port: old.port(), ..target };
     let error = send(&target, b"GET / HTTP/2\r\n\r\n", &options, &Scope::default()).await.unwrap_err();
     assert!(error.starts_with("The server does not speak HTTP/2"), "{error}");
+}
+
+#[tokio::test]
+async fn only_harmless_requests_are_sent_again() {
+    let setup = Setup::new().await;
+    let server = TestServer::tls(Script::CloseAfter(Vec::new()), http2()).await;
+    for (method, body, times) in [("GET", &b""[..], 2), ("POST", b"", 1), ("DELETE", b"", 1), ("POST", b"x", 1)] {
+        let browser = browser(&setup, &server).await;
+        let before = server.received().len();
+        let mut request = get(&server, "/");
+        *request.method_mut() = method.parse().unwrap();
+        let (response, body, _) = ask(&browser, request, body).await.unwrap();
+        assert_eq!(response.status(), 502, "{}", String::from_utf8_lossy(&body));
+        assert_eq!(server.received().len() - before, times, "{method}");
+    }
+}
+
+#[tokio::test]
+async fn a_new_connection_takes_the_place_of_a_closed_one() {
+    let setup = Setup::new().await;
+    let server = TestServer::tls(Script::Reply(OK.to_vec()), http2()).await;
+    let browser = browser(&setup, &server).await;
+    assert_eq!(ask(&browser, get(&server, "/1"), b"").await.unwrap().1, b"ok");
+    server.hang_up();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let mut request = get(&server, "/2");
+    *request.method_mut() = http::Method::POST;
+    assert_eq!(ask(&browser, request, b"body").await.unwrap().1, b"ok");
+    assert_eq!((server.names().len(), server.received().len()), (2, 2));
+}
+
+#[tokio::test]
+async fn trailers_stay_when_a_body_is_changed() {
+    let setup = Setup::new().await;
+    let options = TlsOptions { trailers: vec![("grpc-status", "0")], ..http2() };
+    let server = TestServer::tls(Script::Reply(OK.to_vec()), options).await;
+    let rule = ReplaceRule {
+        enabled: true,
+        side: Side::Response,
+        part: Part::Body,
+        find: "ok".into(),
+        with: "changed".into(),
+        regex: false,
+        comment: String::new(),
+    };
+    setup.interceptor.set_rules(Rules { rules: vec![rule], in_scope_only: false });
+    let browser = browser(&setup, &server).await;
+    let (_, body, trailers) = ask(&browser, get(&server, "/"), b"").await.unwrap();
+    assert_eq!((body.as_slice(), &trailers.unwrap()["grpc-status"]), (&b"changed"[..], &HeaderValue::from_static("0")));
+}
+
+#[tokio::test]
+async fn answers_that_have_no_body() {
+    let setup = Setup::new().await;
+    let server = TestServer::tls(Script::Reply(b"HTTP/1.1 204 No\r\n\r\n".to_vec()), http2()).await;
+    let client = browser(&setup, &server).await;
+    assert_eq!(ask(&client, get(&server, "/"), b"").await.unwrap().0.status(), 204);
+    let server = TestServer::tls(Script::Reply(b"HTTP/1.1 200 OK\r\nContent-Length: 500\r\n\r\n".to_vec()), http2()).await;
+    let client = browser(&setup, &server).await;
+    let mut request = get(&server, "/");
+    *request.method_mut() = http::Method::HEAD;
+    let (response, body, _) = ask(&client, request, b"").await.unwrap();
+    assert_eq!((response.headers()["content-length"].as_bytes(), body.len()), (&b"500"[..], 0));
+    assert_eq!(setup.row_when(2, State::Done).await.status, Some(200));
+}
+
+#[tokio::test]
+async fn a_cancelled_upload_ends_although_nobody_reads_it() {
+    let setup = Setup::new().await;
+    // It agrees on HTTP/2 and then never reads anything.
+    let server = TestServer::tls(Script::Greet(Vec::new()), http2()).await;
+    let browser = browser(&setup, &server).await;
+    let mut request = get(&server, "/");
+    *request.method_mut() = http::Method::POST;
+    let (response, mut out) = browser.clone().ready().await.unwrap().send_request(request, false).unwrap();
+    out.send_data(Bytes::from(vec![0; 3_000_000]), false).unwrap();
+    setup.row_when(1, State::Running).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    out.send_reset(h2::Reason::CANCEL);
+    drop(response);
+    let row = setup.row_when(1, State::Aborted).await;
+    assert_eq!(row.error.as_deref(), Some("The client closed the connection before the end"));
 }

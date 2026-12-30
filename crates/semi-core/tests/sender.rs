@@ -168,3 +168,26 @@ async fn redirects_stay_where_they_may_go_and_keep_secrets() {
     assert_eq!((sent.redirects, sent.target.host.as_str()), (1, "localhost"));
     assert!(!String::from_utf8_lossy(&other.received()[0]).contains("secret"));
 }
+
+#[tokio::test]
+async fn a_path_that_is_none_does_not_end_a_redirect() {
+    let routes = vec![("/login", b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".to_vec()), ("", redirect(302, "login"))];
+    let server = TestServer::plain(Script::Routes(routes)).await;
+    for target in ["?a=1", "", "\u{e9}", "x"] {
+        let request = format!("GET {target} HTTP/1.1\r\nHost: x\r\n\r\n");
+        let options = SendOptions { redirects: Redirects::Always, ..quick() };
+        assert_eq!(go(&server, request.as_bytes(), &options).await.body, b"ok", "{target:?}");
+    }
+}
+
+#[tokio::test]
+async fn an_event_stream_is_not_waited_for_forever() {
+    let mut pieces = vec![(Duration::ZERO, b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\ndata: 0\n\n".to_vec())];
+    pieces.extend((0..100).map(|_| (Duration::from_millis(100), b"data: x\n\n".to_vec())));
+    let server = TestServer::plain(Script::Chunks(pieces)).await;
+    let begun = std::time::Instant::now();
+    let options = SendOptions { timeout: Duration::from_secs(1), ..quick() };
+    let sent = go(&server, b"GET / HTTP/1.1\r\nHost: x\r\n\r\n", &options).await;
+    assert!(begun.elapsed() < Duration::from_secs(3), "{:?}", begun.elapsed());
+    assert!(sent.body.starts_with(b"data: 0") && sent.problem.unwrap().contains("goes on without an end"));
+}

@@ -161,3 +161,22 @@ async fn it_may_not_be_there() {
     let answer = String::from_utf8(common::read_to_end(&mut client).await).unwrap();
     assert!(answer.contains("The upstream proxy 127.0.0.1:1 cannot be reached"), "{answer}");
 }
+
+#[tokio::test]
+async fn websockets_get_a_tunnel_and_a_wrong_password_is_told() {
+    let setup = Setup::new().await;
+    let strict =
+        TestServer::plain(Script::Reply(b"HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\n\r\n".to_vec())).await;
+    setup.proxy.set_upstream(Some(Arc::new(upstream(UpstreamKind::Http, strict.port(), "ada"))));
+    for (request, first) in [
+        ("GET http://a.test/ HTTP/1.1\r\n\r\n", "GET http://a.test/ "),
+        ("GET http://a.test/ws HTTP/1.1\r\nUpgrade: websocket\r\n\r\n", "CONNECT a.test:80 "),
+    ] {
+        let mut client = setup.client().await;
+        client.write_all(request.as_bytes()).await.unwrap();
+        let answer = String::from_utf8(common::read_to_end(&mut client).await).unwrap();
+        // A browser would ask the user for a password of its own.
+        assert!(answer.starts_with("HTTP/1.1 502 ") && answer.contains("wants another user name or password"), "{answer}");
+        assert!(strict.received().last().unwrap().starts_with(first.as_bytes()));
+    }
+}

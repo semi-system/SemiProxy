@@ -8,17 +8,47 @@ use h2::{Reason, RecvStream};
 use http::{HeaderMap, HeaderName, HeaderValue, Request, Response};
 use semi_http::{BodyReader, Framing, parse_head, response_framing};
 use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::sync::broadcast;
 
 use crate::Script;
+
+/// Agrees on everything, and then never gives the client room for a body.
+async fn listen_to_nothing(stream: impl AsyncRead + AsyncWrite + Unpin) {
+    let mut builder = h2::server::Builder::new();
+    builder.initial_window_size(1000);
+    let Ok(mut connection) = builder.handshake::<_, Bytes>(stream).await else { return };
+    let mut kept = Vec::new();
+    while let Some(Ok(request)) = connection.accept().await {
+        kept.push(request);
+    }
+}
 
 pub(crate) async fn serve(
     stream: impl AsyncRead + AsyncWrite + Unpin,
     script: Script,
     all: Arc<Mutex<Vec<Vec<u8>>>>,
     trailers: Vec<(&'static str, &'static str)>,
+    mut hang_up: broadcast::Receiver<()>,
 ) {
+    if matches!(script, Script::Greet(_)) {
+        return listen_to_nothing(stream).await;
+    }
     let Ok(mut connection) = h2::server::handshake(stream).await else { return };
-    while let Some(Ok((request, respond))) = connection.accept().await {
+    loop {
+        let next = tokio::select! {
+            next = connection.accept() => next,
+            _ = hang_up.recv() => return,
+        };
+        let Some(Ok((request, respond))) = next else { return };
+        if matches!(script, Script::CloseAfter(_)) {
+            // A body only comes while the connection is asked for more.
+            let text = tokio::select! {
+                text = write_down(request) => text,
+                _ = connection.accept() => return,
+            };
+            all.lock().expect("no panic elsewhere").push(text);
+            return; // Without a word.
+        }
         tokio::spawn(answer(request, respond, script.clone(), all.clone(), trailers.clone()));
     }
 }

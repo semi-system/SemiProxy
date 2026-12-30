@@ -54,10 +54,13 @@ impl Template {
 }
 
 pub fn clear_marks(raw: &[u8]) -> Vec<u8> {
-    let mut out = raw.to_vec();
-    for at in marks(raw).into_iter().rev() {
-        out.drain(at..at + MARK.len());
+    let mut out = Vec::with_capacity(raw.len());
+    let mut from = 0;
+    for at in marks(raw) {
+        out.extend_from_slice(&raw[from..at]);
+        from = at + MARK.len();
     }
+    out.extend_from_slice(&raw[from..]);
     out
 }
 
@@ -86,11 +89,16 @@ pub fn auto_mark(raw: &[u8]) -> Vec<u8> {
     } else if !text.is_empty() && !text.contains(&b'\n') {
         places.extend(values(body, b"&").map(|range| shift(range, start)));
     }
-    let mut out = raw.clone();
-    for place in places.into_iter().rev() {
-        out.splice(place.end..place.end, MARK.iter().copied());
-        out.splice(place.start..place.start, MARK.iter().copied());
+    let mut out = Vec::with_capacity(raw.len() + places.len() * 2 * MARK.len());
+    let mut from = 0;
+    for place in places {
+        for at in [place.start, place.end] {
+            out.extend_from_slice(&raw[from..at]);
+            out.extend_from_slice(MARK);
+            from = at;
+        }
     }
+    out.extend_from_slice(&raw[from..]);
     out
 }
 

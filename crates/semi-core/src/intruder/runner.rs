@@ -8,16 +8,17 @@ use regex::bytes::{Regex, RegexBuilder};
 use rusqlite::{Connection as Database, OptionalExtension, params};
 use semi_http::{decode_body, parse_head};
 use serde::{Deserialize, Serialize};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch};
 use tokio::task::JoinSet;
 
 use super::attack::{Attack, Kind, Shot};
 use super::payloads::PayloadSet;
 use crate::proxy::connect::{Place, Server, connect};
+use crate::proxy::http::is_waiting;
 use crate::proxy::upstream::Route;
 use crate::scope::Scope;
-use crate::sender::{Answer, Redirects, SendOptions, Target, exchange, offer, prepare, send};
-use crate::store::{DEFAULT_BODY_LIMIT, Store, StoreError};
+use crate::sender::{Answer, Failure, Redirects, SendOptions, Target, exchange, offer, prepare, send};
+use crate::store::{Store, StoreError};
 
 /// How much of a body is searched for matches.
 const SEARCHED: usize = 16 << 20;
@@ -26,6 +27,8 @@ const LONGEST_EXTRACT: usize = 300;
 /// How many results wait to be written at most.
 const WAITING: usize = 2000;
 const BATCH: usize = 500;
+/// How much of answers may wait to be written, in KiB. An attack slows down then, and does not fill the memory.
+const WAITING_KIB: u32 = 128 * 1024;
 
 /// Something to look for in every answer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -209,6 +212,8 @@ impl Progress {
 }
 
 struct Outcome {
+    /// Its share of [`WAITING_KIB`].
+    room: Option<OwnedSemaphorePermit>,
     shot: Shot,
     /// What went out, with its length.
     request: Vec<u8>,
@@ -227,15 +232,18 @@ struct Work {
     /// When the next request may go.
     next: Mutex<Instant>,
     progress: Arc<Progress>,
+    room: Arc<Semaphore>,
 }
 
-/// Runs until everything is sent or somebody stops it. `written` is called whenever there are new results in the project.
+/// Runs until everything is sent or somebody stops it. `way` leads to the server, with how much of a body is kept.
+///
+/// `written` is called whenever there are new results in the project.
 pub(crate) async fn run(
     store: Arc<Store>,
     id: u64,
     config: Config,
     scope: Scope,
-    route: Route,
+    way: (Route, u64),
     progress: Arc<Progress>,
     written: impl Fn() + Send + Sync + 'static,
 ) -> Result<(), String> {
@@ -245,8 +253,8 @@ pub(crate) async fn run(
         close_connection: config.close_connection,
         redirects: config.redirects,
         timeout: Duration::from_secs(config.timeout_s.max(1)),
-        body_limit: DEFAULT_BODY_LIMIT,
-        route,
+        body_limit: way.1,
+        route: way.0,
     };
     let work = Arc::new(Work {
         options,
@@ -255,6 +263,7 @@ pub(crate) async fn run(
         attack: Mutex::new(attack),
         next: Mutex::new(Instant::now()),
         progress: progress.clone(),
+        room: Arc::new(Semaphore::new(WAITING_KIB as usize)),
         config,
     });
     let (results, mut queue) = mpsc::channel::<Outcome>(WAITING);
@@ -310,11 +319,14 @@ async fn worker(work: Arc<Work>, results: mpsc::Sender<Outcome>) {
             }
         };
         let stopped = phase.wait_for(|phase| *phase == Phase::Stopped);
-        let outcome = tokio::select! {
+        let mut outcome = tokio::select! {
             biased;
             _ = stopped => return,
             outcome = fire(&work, shot, &mut server) => outcome,
         };
+        let size = outcome.request.len() + outcome.answer.as_ref().map_or(0, |answer| answer.head.len() + answer.body.len());
+        let size = u32::try_from(size / 1024).unwrap_or(u32::MAX).clamp(1, WAITING_KIB);
+        outcome.room = work.room.clone().acquire_many_owned(size).await.ok();
         if results.send(outcome).await.is_err() {
             return;
         }
@@ -326,21 +338,21 @@ async fn fire(work: &Work, shot: Shot, server: &mut Option<Server>) -> Outcome {
     let mut tries = 0;
     let (answer, duration) = loop {
         pace(work).await;
-        let begun = Instant::now();
-        let answer = if work.config.redirects == Redirects::Never {
-            on_connection(work, &request, server, begun).await
+        let (answer, duration) = if work.config.redirects == Redirects::Never {
+            on_connection(work, &request, server).await
         } else {
-            follow(work, &shot.request).await
+            let begun = Instant::now();
+            (follow(work, &shot.request).await, begun.elapsed())
         };
         if answer.is_ok() || tries == work.config.retries {
-            break (answer, begun.elapsed());
+            break (answer, duration);
         }
         tries += 1;
         tokio::time::sleep(Duration::from_millis(work.config.retry_wait_ms)).await;
     };
     let (matches, extracts) =
         answer.as_ref().map_or((0, vec![String::new(); work.patterns.extracts.len()]), |answer| search(&work.patterns, answer));
-    Outcome { shot, request, answer, duration, matches, extracts }
+    Outcome { room: None, shot, request, answer, duration, matches, extracts }
 }
 
 /// Lets as much time pass between requests as was asked for, whichever connection they go on.
@@ -361,25 +373,37 @@ async fn pace(work: &Work) {
     tokio::time::sleep_until(slot.into()).await;
 }
 
-/// On the connection that is open, or on a new one.
-async fn on_connection(work: &Work, request: &[u8], server: &mut Option<Server>, begun: Instant) -> Result<Answer, String> {
+/// On the connection that is open, or on a new one. With the time that it took.
+async fn on_connection(work: &Work, request: &[u8], server: &mut Option<Server>) -> (Result<Answer, String>, Duration) {
+    let mut begun = Instant::now();
+    // What a server says without being asked belongs to an earlier request, and not to this one.
     if let Some(mut open) = server.take()
-        && let Ok(answer) = exchange(&mut open.connection, request, &work.options, begun).await
+        && is_waiting(&mut open.connection).await
     {
-        if answer.keep {
-            *server = Some(open);
+        match exchange(&mut open.connection, request, &work.options, begun).await {
+            Ok(answer) => {
+                if answer.keep {
+                    *server = Some(open);
+                }
+                return (Ok(answer), begun.elapsed());
+            }
+            // It was not there any more, which says nothing about the request.
+            Err(Failure { gone: true, .. }) => begun = Instant::now(),
+            Err(Failure { why, .. }) => return (Err(why), begun.elapsed()),
         }
-        return Ok(answer);
     }
-    // It was not there any more, which says nothing about the request.
     let target = &work.config.target;
     let place = Place { host: target.host.clone(), port: target.port, tls: target.tls };
-    let mut fresh = connect(&place, target.sni.as_deref(), offer(request), &work.options.route).await?;
-    let answer = exchange(&mut fresh.connection, request, &work.options, begun).await?;
-    if answer.keep {
-        *server = Some(fresh);
-    }
-    Ok(answer)
+    let answer = async {
+        let mut fresh = connect(&place, target.sni.as_deref(), offer(request), &work.options.route, false).await?;
+        let answer = exchange(&mut fresh.connection, request, &work.options, begun).await.map_err(|failure| failure.why)?;
+        if answer.keep {
+            *server = Some(fresh);
+        }
+        Ok(answer)
+    };
+    let answer = answer.await;
+    (answer, begun.elapsed())
 }
 
 async fn follow(work: &Work, request: &[u8]) -> Result<Answer, String> {
@@ -418,6 +442,10 @@ fn milliseconds(duration: Duration) -> u32 {
 }
 
 fn write(database: &Database, id: u64, outcomes: &[Outcome]) -> Result<(), StoreError> {
+    // Somebody may have deleted it while the last ones were on their way.
+    if !database.prepare_cached("SELECT EXISTS(SELECT 1 FROM attack WHERE id = ?1)")?.query_row([id.cast_signed()], |row| row.get(0))? {
+        return Ok(());
+    }
     let mut statement = database.prepare_cached(
         "INSERT INTO attack_result(attack, number, position, payloads, request, status, length, duration_ms, first_byte_ms, error, matches,
                                    extracts, head, body, cut)
@@ -464,11 +492,17 @@ pub(crate) fn create(store: &Store, name: &str, config: &Config, total: Option<u
     let (name, config) = (name.to_owned(), config.to_json());
     let started_ms = now_ms();
     store.write(move |database| {
-        database.execute(
-            "INSERT INTO attack(name, config, started_ms, done, total) VALUES (?1, ?2, ?3, 0, ?4)",
-            params![name, config, started_ms, total.map(u64::cast_signed)],
+        // Not one that had results before, or those that come late would be among the new ones.
+        let id: i64 = database.query_row(
+            "SELECT max(coalesce((SELECT max(id) FROM attack), 0), coalesce((SELECT max(attack) FROM attack_result), 0)) + 1",
+            [],
+            |row| row.get(0),
         )?;
-        Ok(database.last_insert_rowid().cast_unsigned())
+        database.execute(
+            "INSERT INTO attack(id, name, config, started_ms, done, total) VALUES (?1, ?2, ?3, ?4, 0, ?5)",
+            params![id, name, config, started_ms, total.map(u64::cast_signed)],
+        )?;
+        Ok(id.cast_unsigned())
     })
 }
 
@@ -629,12 +663,12 @@ pub(crate) fn add_tab(store: &Store, name: Option<&str>, config: &Config) -> Res
     })
 }
 
-pub(crate) fn save_tab(store: &Store, id: u64, name: &str, config: &Config) -> Result<(), StoreError> {
+pub(crate) fn save_tab(store: &Store, id: u64, name: &str, config: &Config) {
     let (name, config) = (name.to_owned(), config.to_json());
-    store.write(move |database| {
+    store.write_later(move |database| {
         database.execute("UPDATE intruder_tab SET name = ?2, config = ?3 WHERE id = ?1", params![id.cast_signed(), name, config])?;
         Ok(())
-    })
+    });
 }
 
 pub(crate) fn close_tab(store: &Store, id: u64) -> Result<(), StoreError> {

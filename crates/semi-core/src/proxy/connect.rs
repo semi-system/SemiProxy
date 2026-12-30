@@ -1,7 +1,8 @@
 //! The way to a server.
 
 use std::io;
-use std::time::Duration;
+use std::sync::PoisonError;
+use std::time::{Duration, Instant};
 
 use tokio::net::TcpStream;
 use tokio::sync::Mutex;
@@ -47,10 +48,12 @@ pub(crate) struct Server {
 }
 
 /// `sni` is the name in the TLS handshake if it is not the host, or empty for none.
-pub(crate) async fn connect(place: &Place, sni: Option<&str>, offer: Offer, route: &Route) -> Result<Server, String> {
+///
+/// With `tunnel` even a proxy for HTTP only hands on bytes, as something else than HTTP may follow.
+pub(crate) async fn connect(place: &Place, sni: Option<&str>, offer: Offer, route: &Route, tunnel: bool) -> Result<Server, String> {
     // Without TLS a proxy for HTTP is not asked for a connection, which many only allow for HTTPS, but for every address.
     let forward = on_the_way(route, &place.host)
-        .filter(|upstream| upstream.kind == UpstreamKind::Http && !place.tls && offer != Offer::Http2)
+        .filter(|upstream| upstream.kind == UpstreamKind::Http && !place.tls && offer != Offer::Http2 && !tunnel)
         .map(|upstream| (upstream, Forward::new(upstream, format!("http://{}", place.authority()))));
     let stream = match &forward {
         Some((upstream, _)) => reach(upstream).await?,
@@ -80,7 +83,14 @@ pub(crate) async fn connect(place: &Place, sni: Option<&str>, offer: Offer, rout
         return Ok(Server { connection: session.open(), place, ip, tls, session: Some(session) });
     }
     Ok(Server {
-        connection: Connection { stream, buffer: Vec::new(), http2: None, forward: forward.map(|(_, forward)| forward) },
+        connection: Connection {
+            stream,
+            buffer: Vec::new(),
+            http2: None,
+            forward: forward.map(|(_, forward)| forward),
+            _here: None,
+            left: None,
+        },
         place,
         ip,
         tls,
@@ -94,6 +104,8 @@ const NO_HTTP2: &str = "The server does not speak HTTP/2. Change HTTP/2 in the f
 pub(crate) struct Shared {
     place: Place,
     server: Mutex<Option<Known>>,
+    /// When it could not be reached the last time, and why.
+    failed: std::sync::Mutex<Option<(Instant, String)>>,
 }
 
 struct Known {
@@ -105,11 +117,12 @@ struct Known {
 impl Shared {
     pub fn new(server: Server) -> Shared {
         let Server { place, ip, tls, session, .. } = server;
-        Shared { place, server: Mutex::new(session.map(|session| Known { session, ip, tls })) }
+        Shared { place, server: Mutex::new(session.map(|session| Known { session, ip, tls })), failed: std::sync::Mutex::default() }
     }
 
     /// Something to send a request on, and whether it was there already. If it was closed, there is a new one.
     pub async fn server(&self, route: &Route) -> Result<(Server, bool), String> {
+        let asked = Instant::now();
         let mut server = self.server.lock().await;
         let reused = match &*server {
             Some(known) => known.session.is_open().await,
@@ -117,7 +130,16 @@ impl Shared {
         };
         if !reused {
             *server = None;
-            let Server { ip, tls, session, .. } = connect(&self.place, None, Offer::Http2, route).await?;
+            // Whoever has waited for an attempt that failed does not wait for another one.
+            if let Some((when, why)) = &*self.failed.lock().unwrap_or_else(PoisonError::into_inner)
+                && *when > asked
+            {
+                return Err(why.clone());
+            }
+            let connected = connect(&self.place, None, Offer::Http2, route, false).await;
+            let Server { ip, tls, session, .. } = connected.inspect_err(|why| {
+                *self.failed.lock().unwrap_or_else(PoisonError::into_inner) = Some((Instant::now(), why.clone()));
+            })?;
             *server = session.map(|session| Known { session, ip, tls });
         }
         let Some(Known { session, ip, tls }) = &*server else { return Err(NO_HTTP2.into()) };

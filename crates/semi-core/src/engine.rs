@@ -145,6 +145,8 @@ struct Shared {
     project: Mutex<Project>,
     /// Whoever holds it is the only one to change the project, until the one before is closed.
     changing: Mutex<()>,
+    /// The number of the project that the interface has heard of. Until then its tabs are those of the one before.
+    known: AtomicU64,
     /// Whoever holds it is the only one to start or stop the proxy.
     proxy: tokio::sync::Mutex<Option<Proxy>>,
     config: Mutex<ProxyConfig>,
@@ -202,6 +204,7 @@ impl Engine {
             handle: runtime.handle().clone(),
             project: Mutex::new(Project { number: 0, store: store.clone() }),
             changing: Mutex::default(),
+            known: AtomicU64::new(0),
             proxy: tokio::sync::Mutex::new(None),
             config: Mutex::default(),
             bound: Mutex::default(),
@@ -248,7 +251,18 @@ impl Engine {
 
     /// Everything that has happened since the last time.
     pub fn poll(&self) -> Vec<Event> {
-        self.shared.events.take()
+        let events = self.shared.events.take();
+        // From now on the interface means the tabs of this project.
+        if events.iter().any(|event| matches!(event, Event::ProjectOpened { .. })) {
+            self.shared.known.store(locked(&self.shared.project).number, Ordering::SeqCst);
+        }
+        events
+    }
+
+    /// The project whose tabs the interface shows. `None` while there is another one that it has not heard of.
+    fn store_of_tabs(&self) -> Option<Arc<Store>> {
+        let project = locked(&self.shared.project);
+        (project.number == self.shared.known.load(Ordering::SeqCst)).then(|| project.store.clone())
     }
 
     pub fn store(&self) -> Arc<Store> {
@@ -392,11 +406,14 @@ impl Engine {
     }
 
     pub fn intruder_save(&self, id: u64, name: &str, config: &Config) -> Result<(), StoreError> {
-        runner::save_tab(&self.store(), id, name, config)
+        if let Some(store) = self.store_of_tabs() {
+            runner::save_tab(&store, id, name, config);
+        }
+        Ok(())
     }
 
     pub fn intruder_close(&self, id: u64) -> Result<(), StoreError> {
-        runner::close_tab(&self.store(), id)
+        self.store_of_tabs().map_or(Ok(()), |store| runner::close_tab(&store, id))
     }
 
     /// Fails with the reason if there is nothing that could be sent.
@@ -420,10 +437,10 @@ impl Engine {
         locked(&self.shared.attacks).insert(id, attack.clone());
         attack.clone().keep_view(id, &self.shared);
         let (scope, config, shared) = (store.scope(), config.clone(), self.shared.clone());
-        let route = locked(&self.shared.config).upstream.clone();
+        let way = (locked(&self.shared.config).upstream.clone(), self.shared.body_limit.load(Ordering::Relaxed));
         let task = self.shared.handle.spawn(async move {
             let told = attack.clone();
-            let result = runner::run(store.clone(), id, config, scope, route, progress.clone(), move || told.dirty.notify_one()).await;
+            let result = runner::run(store.clone(), id, config, scope, way, progress.clone(), move || told.dirty.notify_one()).await;
             progress.ended.store(true, Ordering::Release);
             let problem = result.err().or_else(|| locked(&progress.problem).clone());
             let done = *progress.phase.borrow() == Phase::Done;
@@ -485,7 +502,10 @@ impl Engine {
     }
 
     pub fn attack_delete(&self, id: u64) -> Result<(), StoreError> {
-        self.attack_close(id);
+        // What it still writes would stay behind.
+        if let Some(attack) = locked(&self.shared.attacks).remove(&id) {
+            self.shared.handle.block_on(end_attacks(HashMap::from([(id, attack)])));
+        }
         runner::delete(&self.store(), id)
     }
 
@@ -564,17 +584,21 @@ impl Engine {
     }
 
     pub fn repeater_save(&self, tab: u64, name: &str, target: &Target, request: &[u8]) -> Result<(), StoreError> {
-        repeater::save(&self.store(), tab, name, target, request)
+        if let Some(store) = self.store_of_tabs() {
+            repeater::save(&store, tab, name, target, request);
+        }
+        Ok(())
     }
 
     pub fn repeater_close(&self, tab: u64) -> Result<(), StoreError> {
         self.repeater_cancel(tab);
-        repeater::close(&self.store(), tab)
+        self.store_of_tabs().map_or(Ok(()), |store| repeater::close(&store, tab))
     }
 
     /// Ends with [`Event::RepeaterDone`], unless it is cancelled. A tab only waits for its last request.
     pub fn repeater_send(&self, tab: u64, target: &Target, request: &[u8], options: &SendOptions) {
-        let (store, shared) = (self.store(), self.shared.clone());
+        let Some(store) = self.store_of_tabs() else { return };
+        let shared = self.shared.clone();
         let (target, request) = (target.clone(), request.to_vec());
         let route = locked(&shared.config).upstream.clone();
         let options = SendOptions { body_limit: shared.body_limit.load(Ordering::Relaxed), route, ..options.clone() };
@@ -811,6 +835,9 @@ impl Shared {
         let store = Arc::new(open(&self.folder.join("temporary")).map_err(|error| error.to_string())?);
         store.set_body_limit(self.body_limit.load(Ordering::Relaxed));
         let (path, temporary) = (store.path(), store.is_temporary());
+        // Before the other one is there: this takes a moment, in which people still work with this one.
+        let attacks = std::mem::take(&mut *locked(&self.attacks));
+        self.handle.block_on(end_attacks(attacks));
         let (old, attacks) = {
             let mut project = locked(&self.project);
             let number = project.number + 1;
@@ -827,6 +854,8 @@ impl Shared {
             self.interceptor.set_scope(store.scope());
             self.interceptor.set_rules(store.setting("replace").and_then(|text| Rules::from_json(&text)).unwrap_or_default());
             let attacks = std::mem::take(&mut *locked(&self.attacks));
+            // Before anything of the new one is told, which would be taken for the old one otherwise.
+            self.events.push(Event::ProjectOpened { request, path, temporary });
             for shown in &self.tables {
                 let _ = shown.work.send(Work::Project(number, store.clone()));
             }
@@ -835,8 +864,8 @@ impl Shared {
             self.watch(&store, number);
             (old, attacks)
         };
+        // One may have been started in the meantime.
         self.handle.block_on(end_attacks(attacks));
-        self.events.push(Event::ProjectOpened { request, path, temporary });
         self.handle.block_on(self.restart_proxy());
         // Somebody may still hold it, but its file can be opened again.
         old.store.close();
@@ -990,7 +1019,7 @@ fn view_message(store: &Store, id: u64, side: Side) -> Result<MessageView, Store
     let message = store.message(id, side)?;
     let row = store.rows(&[id])?.pop();
     let done = row.as_ref().is_some_and(|row| row.state == State::Done);
-    let error = row.filter(|_| side == Side::Response && !done).and_then(|row| row.error);
+    let error = row.filter(|_| side == Side::Response).and_then(|row| row.error);
     Ok(make_view(message, done, error))
 }
 

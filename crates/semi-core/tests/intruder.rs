@@ -182,3 +182,27 @@ fn signs_that_would_break_a_request_are_encoded() {
     set.encode = " &=".into();
     assert_eq!(all(&set), ["a%20b%26c%3d/é"]);
 }
+
+#[test]
+fn large_requests_are_marked_quickly() {
+    let body = format!("[{}]", (0..100_000).map(|number| number.to_string()).collect::<Vec<_>>().join(","));
+    let raw = format!("POST / HTTP/1.1\r\n\r\n{body}");
+    let begun = std::time::Instant::now();
+    let marked = auto_mark(raw.as_bytes());
+    assert_eq!(Template::parse(&marked).unwrap().positions(), 100_000);
+    assert_eq!(clear_marks(&marked), raw.as_bytes());
+    assert!(begun.elapsed() < std::time::Duration::from_secs(5), "{:?}", begun.elapsed());
+}
+
+#[test]
+fn a_file_is_only_counted_when_it_has_changed() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("list.txt");
+    std::fs::write(&path, "a\nb\n").unwrap();
+    let set = PayloadSet::new(Source::File { path: path.clone() });
+    assert_eq!((set.count().unwrap(), set.count().unwrap()), (Some(2), Some(2)));
+    std::fs::write(&path, "a\nb\nc\n").unwrap();
+    assert_eq!(set.count().unwrap(), Some(3));
+    std::fs::remove_file(&path).unwrap();
+    assert!(set.count().is_err());
+}

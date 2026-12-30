@@ -78,7 +78,7 @@ async fn run(context: Arc<Context>, mut client: Connection, head: Head) {
             // The client gets what the server speaks, so that both sides always speak the same.
             let http2 = context.http2.load(Ordering::Relaxed) && wants_http2(&mut client).await;
             // If it cannot be reached, the client is told once it has asked for something.
-            let server = if http2 { connect(&place, None, Offer::Both, &context.route()).await.ok() } else { None };
+            let server = if http2 { connect(&place, None, Offer::Both, &context.route(), false).await.ok() } else { None };
             let http2 = server.as_ref().is_some_and(|server| server.session.is_some());
             match accept(&context, client, &place.host, http2).await {
                 Ok((client, true)) if let Some(server) = server => {

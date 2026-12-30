@@ -71,7 +71,7 @@ pub struct Progress {
 }
 
 /// Takes a body out of its framing, in whatever pieces it arrives.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct BodyReader {
     state: State,
     /// Bytes since the last data that were not data. There is no end to extensions and trailers otherwise.
@@ -80,6 +80,8 @@ pub struct BodyReader {
     line: Vec<u8>,
     /// How much of the last input was understood.
     understood: usize,
+    /// The lines after the last chunk, without the empty one.
+    trailers: Vec<u8>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -102,7 +104,7 @@ impl BodyReader {
             Framing::Chunked => State::Size { value: 0, started: false },
             Framing::UntilClose => State::UntilClose,
         };
-        BodyReader { state, overhead: 0, line: Vec::new(), understood: 0 }
+        BodyReader { state, overhead: 0, line: Vec::new(), understood: 0, trailers: Vec::new() }
     }
 
     /// Adds what is in `input` to `out`, without the framing.
@@ -136,7 +138,11 @@ impl BodyReader {
                         return Err(BodyError::BadChunk);
                     }
                     let before = std::mem::discriminant(&self.state);
+                    let trailer = matches!(self.state, State::Trailer { .. });
                     self.state = self.framing_byte(input[at])?;
+                    if trailer {
+                        self.trailers.push(input[at]);
+                    }
                     at += 1;
                     let ended = matches!(self.state, State::Data(_) | State::Done)
                         || (matches!(self.state, State::Size { started: false, .. }) && before != std::mem::discriminant(&self.state));
@@ -155,6 +161,13 @@ impl BodyReader {
             self.line.extend_from_slice(&input[line_starts..at]);
         }
         Ok(Progress { consumed: at, done: matches!(self.state, State::Done) })
+    }
+
+    /// What came after the last chunk, with its line ends. Mostly that is nothing.
+    pub fn trailers(&self) -> &[u8] {
+        // The last line is the empty one.
+        let text = self.trailers.strip_suffix(b"\n").unwrap_or(&self.trailers);
+        text.strip_suffix(b"\r").unwrap_or(text)
     }
 
     /// After an error: everything of the input, and of the ones before, that was neither framing nor body.

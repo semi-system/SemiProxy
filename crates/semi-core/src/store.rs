@@ -252,6 +252,7 @@ enum Job {
     Edited(u64, Side, Vec<u8>, Option<Vec<u8>>),
     /// Something of another part. What it gives back is run once it is known whether all of it is in the file.
     Write(Box<dyn FnOnce(&Connection) -> AfterCommit + Send>),
+    Later(Box<dyn FnOnce(&Connection) -> Result<(), StoreError> + Send>),
     Annotate(u64, String, u8),
     Frames(Frames),
     Setting(String, String),
@@ -420,6 +421,11 @@ impl Store {
         };
         self.send(Job::Write(Box::new(job)), None);
         result.recv().unwrap_or_else(|_| Err(StoreError::Io("The project is closed".into())))
+    }
+
+    /// The same for whoever does not wait. If it fails, the user learns that something is not saved.
+    pub fn write_later(&self, write: impl FnOnce(&Connection) -> Result<(), StoreError> + Send + 'static) {
+        self.send(Job::Later(Box::new(write)), None);
     }
 
     /// Reads something of another part, on a connection of its own.
@@ -873,6 +879,7 @@ impl Writer {
                 ])?;
                 self.changed.insert(id);
             }
+            Job::Later(write) => write(&self.connection)?,
             Job::Frames(frames) => {
                 websocket::write(&self.connection, frames)?;
                 self.frames = true;

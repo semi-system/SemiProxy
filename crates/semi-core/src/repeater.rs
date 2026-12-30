@@ -69,15 +69,15 @@ pub(crate) fn add(store: &Store, name: Option<&str>, target: &Target, request: &
     })
 }
 
-pub(crate) fn save(store: &Store, tab: u64, name: &str, target: &Target, request: &[u8]) -> Result<(), StoreError> {
+pub(crate) fn save(store: &Store, tab: u64, name: &str, target: &Target, request: &[u8]) {
     let (name, target, request) = (name.to_owned(), target.clone(), request.to_vec());
-    store.write(move |connection| {
+    store.write_later(move |connection| {
         connection.execute(
             "UPDATE repeater_tab SET name = ?2, host = ?3, port = ?4, tls = ?5, sni = ?6, request = ?7 WHERE id = ?1",
             params![tab.cast_signed(), name, target.host, target.port, target.tls, target.sni, request],
         )?;
         Ok(())
-    })
+    });
 }
 
 pub(crate) fn close(store: &Store, tab: u64) -> Result<(), StoreError> {

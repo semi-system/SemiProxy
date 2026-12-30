@@ -1,16 +1,19 @@
 //! Sends requests that were written by hand. They go out as they are, however wrong, and whatever comes back is shown.
 
 use std::sync::PoisonError;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use semi_http::{BodyReader, Framing, message_parts, parse_head, remove_header, response_framing, set_header, update_length};
+use semi_http::{
+    BodyReader, Framing, message_parts, parse_head, remove_header, request_framing, response_framing, set_header, update_length,
+};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, split};
 use tokio::time::timeout;
 
 use crate::proxy::Connection;
 use crate::proxy::connect::{Place, Server, connect};
-use crate::proxy::upstream::Route;
+use crate::proxy::upstream::{Forward, Route};
 use crate::scope::Scope;
 use crate::store::DEFAULT_BODY_LIMIT;
 use crate::tls::{Offer, TlsInfo};
@@ -131,8 +134,8 @@ pub(crate) fn offer(request: &[u8]) -> Offer {
 async fn send_once(target: &Target, request: Vec<u8>, options: &SendOptions) -> Result<Sent, String> {
     let begun = Instant::now();
     let place = Place { host: target.host.clone(), port: target.port, tls: target.tls };
-    let Server { mut connection, ip, tls, .. } = connect(&place, target.sni.as_deref(), offer(&request), &options.route).await?;
-    let answer = exchange(&mut connection, &request, options, begun).await?;
+    let Server { mut connection, ip, tls, .. } = connect(&place, target.sni.as_deref(), offer(&request), &options.route, false).await?;
+    let answer = exchange(&mut connection, &request, options, begun).await.map_err(|failure| failure.why)?;
     Ok(Sent {
         request,
         target: target.clone(),
@@ -161,33 +164,72 @@ pub(crate) struct Answer {
     pub keep: bool,
 }
 
+/// Why there is no answer.
+#[derive(Debug)]
+pub(crate) struct Failure {
+    pub why: String,
+    /// The connection was closed before anything came.
+    pub gone: bool,
+}
+
+impl From<String> for Failure {
+    fn from(why: String) -> Failure {
+        Failure { why, gone: false }
+    }
+}
+
+/// Whether a server is sure to take all of this for one request. Otherwise there may be more answers than one.
+fn is_one_request(request: &[u8]) -> bool {
+    let Ok(Some(head)) = parse_head(request) else { return false };
+    if head.header("Transfer-Encoding").is_some() && head.header("Content-Length").is_some() {
+        return false;
+    }
+    let body = &request[head.raw().len()..];
+    let Ok(framing) = request_framing(&head) else { return false };
+    framing == Framing::Empty && body.is_empty()
+        || BodyReader::new(framing).feed(body, &mut Vec::new()).is_ok_and(|progress| progress.done && progress.consumed == body.len())
+}
+
 /// One request and its answer on a connection that is open.
-pub(crate) async fn exchange(connection: &mut Connection, request: &[u8], options: &SendOptions, begun: Instant) -> Result<Answer, String> {
+pub(crate) async fn exchange(
+    connection: &mut Connection,
+    request: &[u8],
+    options: &SendOptions,
+    begun: Instant,
+) -> Result<Answer, Failure> {
     let http2 = connection.http2.clone();
     let (head, body) = message_parts(request);
     let ready = connection.message(head, body);
+    let upstream = connection.forward.as_ref().map(Forward::refusal);
+    let one = http2.is_some() || is_one_request(request);
     let Connection { stream, buffer, .. } = connection;
+    let sent = AtomicBool::new(false);
     let (mut read, mut write) = split(stream);
     let sending = async {
         // A server that has seen enough may close its side already and still have an answer.
         if write.write_all(&ready).await.is_ok() {
             let _ = write.flush().await;
         }
+        sent.store(true, Ordering::Relaxed);
         std::future::pending::<()>().await;
     };
-    let receiving = receive(&mut read, buffer, request, options, begun, http2.is_some());
-    let trouble = || http2.as_ref().and_then(|trouble| trouble.lock().unwrap_or_else(PoisonError::into_inner).clone());
+    let receiving = receive(&mut read, buffer, request, options, begun, http2.is_some(), &sent);
+    let trouble = || http2.as_ref().and_then(|trouble| trouble.lock().unwrap_or_else(PoisonError::into_inner).why.clone());
     tokio::select! {
         answer = receiving => match answer {
+            Ok(answer) if upstream.is_some() && answer.head.split(|&byte| byte == b' ').nth(1) == Some(b"407") => {
+                Err(upstream.unwrap_or_default().into())
+            }
             Ok(mut answer) => {
+                answer.keep &= one;
                 if answer.problem.is_some() && let Some(trouble) = trouble() {
                     answer.problem = Some(trouble);
                 }
                 Ok(answer)
             }
-            Err(error) => Err(trouble().unwrap_or(error)),
+            Err(failure) => Err(trouble().map_or(failure, Failure::from)),
         },
-        () = sending => Err(String::new()), // It never ends.
+        () = sending => Err(String::new().into()), // It never ends.
     }
 }
 
@@ -198,11 +240,19 @@ async fn receive(
     options: &SendOptions,
     begun: Instant,
     http2: bool,
-) -> Result<Answer, String> {
+    sent: &AtomicBool,
+) -> Result<Answer, Failure> {
     let mut answer = Answer::default();
     let mut more = async |buffer: &mut Vec<u8>| -> Option<usize> {
         buffer.reserve(64 * 1024);
-        timeout(options.timeout, read.read_buf(buffer)).await.ok().map(|size| size.unwrap_or(0))
+        loop {
+            match timeout(options.timeout, read.read_buf(buffer)).await {
+                Ok(size) => return Some(size.unwrap_or(0)),
+                // A server that still listens has no reason to say something.
+                Err(_) if !sent.swap(true, Ordering::Relaxed) => {}
+                Err(_) => return None,
+            }
+        }
     };
     let seconds = options.timeout.as_secs_f32();
     let head = loop {
@@ -226,7 +276,12 @@ async fn receive(
             }
         }
         match more(buffer).await {
-            Some(0) if buffer.is_empty() => return Err("The server closed the connection without an answer".into()),
+            Some(0) if buffer.is_empty() => {
+                return Err(Failure {
+                    why: "The server closed the connection without an answer".into(),
+                    gone: answer.first_byte.is_none(),
+                });
+            }
             Some(0) => {
                 answer.body = std::mem::take(buffer);
                 answer.length = answer.body.len() as u64;
@@ -238,7 +293,7 @@ async fn receive(
             Some(_) => {
                 answer.first_byte.get_or_insert_with(|| begun.elapsed());
             }
-            None => return Err(explain_silence(request, seconds)),
+            None => return Err(explain_silence(request, seconds).into()),
         }
     };
     answer.head = head.raw().to_vec();
@@ -251,6 +306,7 @@ async fn receive(
         answer.problem = Some("The length of the answer makes no sense".into());
         Framing::UntilClose
     });
+    let endless = head.header("Content-Type").is_some_and(|kind| kind.to_ascii_lowercase().starts_with(b"text/event-stream"));
     let mut reader = BodyReader::new(framing);
     loop {
         let mut part = Vec::new();
@@ -271,6 +327,15 @@ async fn receive(
         if done {
             let close = head.headers("Connection").any(|value| value.to_ascii_lowercase().windows(5).any(|word| word == b"close"));
             answer.keep = !close && answer.problem.is_none() && (http2 || head.raw().starts_with(b"HTTP/1.1")) && buffer.is_empty();
+            return Ok(answer);
+        }
+        if answer.cut {
+            // The rest is not wanted, and there may be no end to it.
+            answer.problem.get_or_insert_with(|| "It is longer than what is kept, and was not read to its end".into());
+            return Ok(answer);
+        }
+        if endless && begun.elapsed() > options.timeout {
+            answer.problem = Some(format!("It goes on without an end. This is what came within {seconds} seconds"));
             return Ok(answer);
         }
         match more(buffer).await {
@@ -376,7 +441,7 @@ fn resolve(from: &Target, path: &str, location: &str) -> Option<(Target, String)
         None => path.to_owned(),
         Some(b'/') => location.to_owned(),
         Some(b'?') => format!("{current}{location}"),
-        Some(_) => format!("{}{location}", &current[..=current.rfind('/').unwrap_or(0).min(current.len().saturating_sub(1))]),
+        Some(_) => format!("{}{location}", current.rfind('/').map_or("/", |at| &current[..=at])),
     };
     let (path, query) = joined.split_at(joined.find('?').unwrap_or(joined.len()));
     let mut parts: Vec<&str> = Vec::new();

@@ -152,3 +152,35 @@ async fn rules_come_before_intercept() {
     assert_eq!(server.received(), [b"POST /a HTTP/1.1\r\nContent-Length: 3\r\n\r\naBc".to_vec()]);
     assert!(setup.row_when(1, State::Done).await.edited);
 }
+
+#[test]
+fn a_rule_that_matches_nothing_does_not_fill_the_memory() {
+    let rules = Rules { rules: vec![regex(rule(Side::Response, Part::Body, "x*", &"y".repeat(100)))], in_scope_only: false };
+    let begun = std::time::Instant::now();
+    assert_eq!(rules.body(Side::Response, &vec![b'a'; 4_000_000]), None);
+    assert!(begun.elapsed() < std::time::Duration::from_secs(if cfg!(debug_assertions) { 10 } else { 1 }), "{:?}", begun.elapsed());
+    assert_eq!(rules.body(Side::Response, b"ax").unwrap(), [&b"y".repeat(100)[..], b"a", &b"y".repeat(100)].concat());
+}
+
+#[tokio::test]
+async fn what_cannot_be_opened_is_not_changed() {
+    let setup = Setup::new().await;
+    let answer = b"HTTP/1.1 200 OK\r\nContent-Encoding: dcb\r\nContent-Type: text/html\r\nContent-Length: 5\r\n\r\n1\x001\xff1";
+    let server = TestServer::plain(Script::Reply(answer.to_vec())).await;
+    set(&setup, vec![rule(Side::Response, Part::Body, "1", "one")]);
+    let mut client = ask(&setup, &server, "\r\n").await;
+    assert_eq!(common::read(&mut client, answer.len()).await, answer);
+}
+
+#[tokio::test]
+async fn compressed_requests_are_opened_for_rules() {
+    let setup = Setup::new().await;
+    let server = TestServer::plain(Script::Reply(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".to_vec())).await;
+    set(&setup, vec![rule(Side::Request, Part::Body, "old", "new")]);
+    let packed = semi_core::codec::encode(semi_core::codec::Codec::Gzip, b"an old text");
+    let mut client = setup.client().await;
+    let head = format!("POST http://{}/ HTTP/1.1\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\n\r\n", server.addr(), packed.len());
+    client.write_all(&[head.as_bytes(), &packed].concat()).await.unwrap();
+    common::read(&mut client, 10).await;
+    assert_eq!(String::from_utf8_lossy(&server.received()[0]), "POST / HTTP/1.1\r\nContent-Length: 11\r\n\r\nan new text");
+}
