@@ -1,77 +1,11 @@
 # Code of Conduct
 
-SemiProxy is for people who test the security of web applications. This document says how we treat each other in the project's spaces, so that asking for help, reporting a
-fault or sending a repair is something anyone can do without hesitation.
+SemiProxy follows the [code of conduct of Semi System](https://github.com/semi-system/.github/blob/main/CODE_OF_CONDUCT.md). It says what we expect of each other, how to [report a problem](https://github.com/semi-system/.github/blob/main/CODE_OF_CONDUCT.md#reporting), and what happens then.
 
-## Our pledge
-
-We, as contributors and maintainers, pledge to make taking part in this project a harassment-free experience for
-everyone, whatever their age, body, disability, ethnicity, sex characteristics, gender identity and expression, level
-of experience, education, social or economic status, nationality, appearance, race, religion, sexual identity or
-orientation, and whatever language they write in.
-
-## Expected behaviour
-
-- **Be kind and patient.** Many users are not developers; a question that seems basic to you may come after hours of
-  trying. Answer the question that was asked, or point to where the answer is.
-- **Write so others can follow**, in English where you can. Nobody has to write it perfectly.
-- **Assume good faith.** A blunt report usually comes from somebody who has lost time, and is no personal attack.
-- **Criticise code and decisions, not people.** Explain *why* something is wrong and, where you can, what would be
-  better.
-- **Accept that maintainers decide.** Not every feature fits; a "no" with a reason is a normal outcome, not an insult.
-- **Give credit.** Say where code, ideas or text came from, and respect their licences (SemiProxy is
-  Apache-2.0).
-
-## Unacceptable behaviour
-
-- Harassment, insults, threats, or sexualised language and images.
-- Personal or political attacks, trolling, and deliberately derailing discussions.
-- Publishing someone else's private information (address, phone number, real name behind a handle) without their
-  explicit permission.
-- Sustained disruption of issues, pull requests or discussions.
-- Any other conduct a reasonable person would find inappropriate in a professional setting.
-
-### Specific to this project
+## Specific to this project
 
 SemiProxy sees whatever goes through it. In issues, pull requests and screenshots you share:
 
 - **No secrets and no private data.** Leave out cookies, tokens, keys and the data of other people, and never attach a project file.
-- **Only what you are allowed to test.** No help with getting into systems that are not yours and whose owner has not agreed, and no
-  names of sites that you test for others.
-- **Security vulnerabilities are not reported in public issues.** Use GitHub's private vulnerability reporting
-  (repository → *Security* → *Report a vulnerability*) so a fix can ship before the details are known.
-
-## Scope
-
-This code of conduct applies in every project space — the GitHub repository (issues, pull requests, discussions,
-commit messages, reviews) and any chat or forum run for SemiProxy — and when someone represents the project in public.
-
-## Reporting
-
-If you experience or witness unacceptable behaviour, report it privately to the maintainer,
-[@morningstar-sudo](https://github.com/morningstar-sudo), through GitHub (for example GitHub's *Report content* on
-the comment or user, or a private vulnerability report if it involves a security issue). Include links or screenshots
-and what happened. Reports are handled confidentially; the reporter's identity is not shared without their consent.
-
-The maintainer will acknowledge a report as soon as reasonably possible and must not act on a report that involves
-themself — in that case contact GitHub support instead.
-
-## Enforcement
-
-The maintainer decides what action is appropriate, guided by these steps:
-
-1. **Correction** — for a minor or first-time breach: a private note explaining what was wrong; a public apology may
-   be asked for.
-2. **Warning** — for a repeated or more serious breach: a warning with consequences if it continues, and a period
-   without interacting with the people involved.
-3. **Temporary ban** — for a serious breach or a pattern of behaviour: no interaction with the project for a set time.
-4. **Permanent ban** — for sustained harassment, threats, or sharing other people's private data or keys.
-
-Content that breaks this code (comments, commits, issues, attachments) may be edited, hidden or removed, whether or
-not further action is taken.
-
-## Attribution
-
-This code of conduct is adapted from the [Contributor Covenant](https://www.contributor-covenant.org), version 2.1,
-available at <https://www.contributor-covenant.org/version/2/1/code_of_conduct.html>, used under CC BY 4.0. The
-project-specific section is our own.
+- **Only what you are allowed to test.** No help with getting into systems that are not yours and whose owner has not agreed, and no names of sites that you test for others.
+- **Security vulnerabilities are not reported in public issues.** See [SECURITY.md](SECURITY.md).
