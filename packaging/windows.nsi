@@ -14,6 +14,8 @@ OutFile "${OUTPUT}"
 InstallDir "$LOCALAPPDATA\Programs\${NAME}"
 InstallDirRegKey HKCU "${KEY}" "InstallLocation"
 RequestExecutionLevel user
+; It is made while this runs, so nobody else can sign it later.
+!uninstfinalize '"${PYTHON}" "${SIGN}" "%1"' = 0
 ManifestDPIAware true
 
 VIProductVersion "${VERSION}.0"

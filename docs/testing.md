@@ -52,3 +52,5 @@ The installers are installed, started and removed by CI on both systems.
 ## Releasing
 
 Set the version in `CMakeLists.txt`, write [release-notes.md](release-notes.md), and push a tag such as `v0.1.0`. CI tests it, packs it and makes the release.
+
+For a tag, and for a run started by hand, CI signs the programs for Windows with the secrets `SIGNING_CERTIFICATE` (the `.p12` in base64) and `SIGNING_PASSWORD`. Without them the package is made without a signature, as in pull requests, and a tag fails.

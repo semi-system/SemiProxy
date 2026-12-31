@@ -10,6 +10,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from sign import sign
+
 ROOT = Path(__file__).resolve().parent.parent
 NAME = "SemiProxy"
 PROGRAM = "semiproxy"
@@ -123,8 +125,10 @@ def setup(folder, output, version):
     remove = output / "remove.nsh"
     remove.write_text("!macro REMOVE_FILES\n" + "\n".join(lines) + "\n!macroend\n", "utf-8")
     subprocess.run([program, "-V2", f"-DVERSION={version}", f"-DFOLDER={folder}", f"-DOUTPUT={target}", f"-DROOT={ROOT}",
-                    f"-DREMOVE={remove}", ROOT / "packaging/windows.nsi"], check=True)
+                    f"-DREMOVE={remove}",
+                    f"-DPYTHON={sys.executable}", f"-DSIGN={ROOT / 'tools/sign.py'}", ROOT / "packaging/windows.nsi"], check=True)
     remove.unlink()
+    sign(target)
 
 
 def windows(build, qt, folder):
@@ -132,6 +136,7 @@ def windows(build, qt, folder):
     subprocess.run([qt / "bin/windeployqt.exe", "--release", "--no-translations", "--no-system-d3d-compiler", "--no-system-dxc-compiler",
                     "--no-opengl-sw",
                     "--no-compiler-runtime", folder / f"{PROGRAM}.exe"], check=True)
+    sign(folder / f"{PROGRAM}.exe")
     # Not every Windows has the runtime of the compiler.
     runtime = next(Path(os.environ["VCToolsRedistDir"]).glob("x64/Microsoft.VC*.CRT"))
     for library in runtime.glob("*.dll"):

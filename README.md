@@ -33,7 +33,7 @@ From the [releases](https://github.com/semi-system/SemiProxy/releases):
 | Windows 10 21H2 or later, 64-bit | `…-windows-x64-setup.exe` | `…-windows-x64.zip` |
 | Linux with glibc 2.35 or later, 64-bit | `…-linux-x64.deb`, with `sudo apt install ./<file>` | `…-linux-x64.tar.gz` |
 
-The files are not signed, so Windows may ask whether you trust them. Removing SemiProxy leaves your projects, settings and certificate where they are.
+The programs for Windows are signed by *Semi System Org* with a certificate of its own, which nobody vouches for, so Windows still asks whether you trust an unknown publisher. Removing SemiProxy leaves your projects, settings and certificate where they are.
 
 ## If you know Burp Suite
 

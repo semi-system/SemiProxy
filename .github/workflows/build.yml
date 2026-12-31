@@ -173,7 +173,11 @@ jobs:
           export PATH="$PWD/qt/$QT_VERSION/${{ matrix.folder }}/bin:$PATH"
           ctest --test-dir out --output-on-failure
 
+      # Only what people get is signed, and nothing that comes from somebody else sees the key.
       - name: Package
+        env:
+          SIGNING_CERTIFICATE: ${{ matrix.name == 'windows' && (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && secrets.SIGNING_CERTIFICATE || '' }}
+          SIGNING_PASSWORD: ${{ matrix.name == 'windows' && (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && secrets.SIGNING_PASSWORD || '' }}
         run: |
           python tools/package.py out "qt/$QT_VERSION/${{ matrix.folder }}" package
           mkdir pictures
@@ -211,6 +215,14 @@ jobs:
           if (-not $program.WaitForExit(60000)) { $program.Kill(); throw "it did not end" }
           if (-not (Test-Path $picture)) { throw "it did not start" }
           if ((Get-Item "$folder\semiproxy.exe").VersionInfo.ProductName -ne "SemiProxy") { throw "it has no version" }
+          if ("${{ github.ref_type }}" -eq "tag" -or "${{ github.event_name }}" -eq "workflow_dispatch") {
+            foreach ($file in $setup, "$folder\semiproxy.exe", "$folder\uninstall.exe") {
+              # Nobody vouches for the certificate, so Windows does not trust it, but it says whose it is and that nothing was changed.
+              $signature = Get-AuthenticodeSignature $file
+              "$file $($signature.Status) $($signature.SignerCertificate.Subject) $($signature.TimeStamperCertificate.Subject)"
+              if ($signature.SignerCertificate.Subject -ne "CN=Semi System Org" -or $signature.Status -in "NotSigned", "HashMismatch") { throw "it is not signed" }
+            }
+          }
           Copy-Item "$folder\uninstall.exe" "$env:TEMP\uninstall.exe"
           Start-Process -Wait "$env:TEMP\uninstall.exe" -ArgumentList "/S", "_?=$folder"
           if (Test-Path "$folder\semiproxy.exe") { throw "it is still there" }
