@@ -33,7 +33,7 @@ const TITLE_WITHIN: usize = 64 * 1024;
 
 /// What every version of the file has added to the one before. A new file goes through all of them, so that there is only one way
 /// to a table. Never change one that people have used.
-const MIGRATIONS: [&str; 4] = [
+const MIGRATIONS: [&str; 5] = [
     "
     CREATE TABLE exchange(
         id INTEGER PRIMARY KEY, host TEXT NOT NULL, port INTEGER NOT NULL, tls INTEGER NOT NULL, method TEXT NOT NULL,
@@ -74,6 +74,10 @@ const MIGRATIONS: [&str; 4] = [
     CREATE TABLE ws_message(
         id INTEGER PRIMARY KEY, exchange INTEGER NOT NULL, outgoing INTEGER NOT NULL, kind INTEGER NOT NULL, time_ms INTEGER NOT NULL,
         length INTEGER NOT NULL, data BLOB NOT NULL);
+",
+    // Otherwise every result would have to be read to count those without an answer.
+    "
+    CREATE INDEX attack_failures ON attack_result(attack) WHERE status IS NULL AND error IS NOT NULL;
 ",
 ];
 
@@ -592,7 +596,13 @@ fn beside(path: &Path, ending: &str) -> PathBuf {
 }
 
 fn remove_project(path: &Path) {
-    for ending in ["", "-wal", "-shm", "-journal"] {
+    let _ = std::fs::remove_file(path);
+    remove_beside(path);
+}
+
+/// What SQLite has beside a project. It must not stay for another file with the same name.
+fn remove_beside(path: &Path) {
+    for ending in ["-wal", "-shm", "-journal"] {
         let _ = std::fs::remove_file(beside(path, ending));
     }
 }
@@ -996,7 +1006,8 @@ impl Writer {
         create_private(unfinished)?;
         self.connection.execute("VACUUM INTO ?1", [name])?;
         File::options().write(true).open(unfinished)?.sync_all()?;
-        remove_project(path);
+        remove_beside(path);
+        // It takes the place of the old one at once, which stays if that fails.
         std::fs::rename(unfinished, path)?;
         Ok(())
     }

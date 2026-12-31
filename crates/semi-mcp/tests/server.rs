@@ -6,7 +6,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use semi_core::engine::{Engine, Event};
+use semi_core::intruder::attack::Kind;
+use semi_core::intruder::payloads::{PayloadSet, Source};
+use semi_core::intruder::runner::{Config, Phase};
 use semi_core::scope::{Scope, ScopeRule};
+use semi_core::sender::Target;
 use semi_core::store::{Finish, Side, Start, State};
 use semi_mcp::{Rights, Server, bridge};
 use semi_testserver::{Script, TestServer};
@@ -508,7 +512,11 @@ fn another_project_is_told() {
         std::thread::sleep(Duration::from_millis(5));
     }
     setup.add("new.test", "/", LOGIN, WELCOME);
-    assert!(setup.call("get_exchange", json!({ "id": id })).unwrap_err().contains("Another project is open now"));
+    // Several may ask at once, and all of them mean the old one.
+    for _ in 0..2 {
+        assert!(setup.call("get_exchange", json!({ "id": id })).unwrap_err().contains("Another project is open now"));
+    }
+    setup.call("get_scope", json!({})).unwrap();
     assert_eq!(setup.call("get_exchange", json!({ "id": id })).unwrap()["url"], json!("https://new.test/"));
 }
 
@@ -564,4 +572,55 @@ fn the_token_is_not_given_to_somebody_else() {
     assert!(String::from_utf8(output).unwrap().contains("SemiProxy is not running"));
     let heard = stranger.join().unwrap();
     assert!(heard.starts_with("GET /proof") && !heard.contains(TOKEN), "{heard}");
+}
+
+/// A token in an address and in the title of a page, which do not come with the messages.
+#[test]
+fn lists_hide_as_much_as_messages() {
+    let setup = Setup::new(false, true);
+    let token = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.c2lnbmF0dXJlLXZhbHVl";
+    let target = format!("/verify/{token}/done");
+    let page = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<title>For {token}</title>");
+    let id = setup.add("a.test", &target, &format!("GET {target} HTTP/1.1\r\nHost: a.test\r\n\r\n"), &page);
+    setup.engine().annotate(id, &format!("try {token}"), 0);
+    setup.runtime.block_on(setup.engine().store().flush());
+    let found = setup.call("search_history", json!({})).unwrap();
+    assert!(!found.to_string().contains(token) && found["requests"][0]["title"].as_str().unwrap().starts_with("For [hidden:"), "{found}");
+    assert!(found["requests"][0]["notes"].as_str().unwrap().starts_with("try [hidden:"), "{found}");
+
+    let begun = Instant::now();
+    let below = |path: Value| setup.call("site_map", json!({ "path": path })).unwrap();
+    while below(json!(["https://a.test", "verify"]))["children"].as_array().unwrap().is_empty() {
+        assert!(begun.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let shown = below(json!(["https://a.test", "verify"]));
+    let name = shown["children"][0]["name"].as_str().unwrap();
+    assert!(!shown.to_string().contains(token) && name.starts_with("[hidden:"), "{shown}");
+    // The mark leads on, as the name itself would.
+    let end = below(json!(["https://a.test", "verify", name]));
+    assert!(end["children"][0]["name"] == json!("done") && !end.to_string().contains(token), "{end}");
+}
+
+#[test]
+fn only_its_own_attacks_can_be_stopped() {
+    let setup = Setup::new(true, true);
+    let server = setup.runtime.block_on(TestServer::plain(Script::Reply(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".to_vec())));
+    let url = format!("http://127.0.0.1:{}/", server.port());
+    setup.include(&url);
+    let target = Target { host: "127.0.0.1".into(), port: server.port(), tls: false, sni: None };
+    let set = PayloadSet::new(Source::Null { count: None });
+    let slow = Config { delay_ms: 50, ..Config::new(target, "GET /§x§ HTTP/1.1\r\n\r\n".into(), Kind::Sniper, vec![set]) };
+    let of_user = setup.engine().attack_start("1", &slow).unwrap();
+    assert!(setup.call("stop_attack", json!({ "attack_id": of_user })).unwrap_err().contains("did not start"));
+    assert_eq!(setup.engine().attack(of_user).unwrap().phase, Phase::Running);
+
+    let own = json!({ "url": url, "raw": "GET /§1§ HTTP/1.1\n\n", "payloads": [{ "numbers": { "from": 1, "to": 5000 } }], "delay_ms": 50 });
+    let own = setup.call("start_attack", own).unwrap()["attack_id"].clone();
+    setup.call("stop_attack", json!({ "attack_id": own })).unwrap();
+    let begun = Instant::now();
+    while setup.engine().attack(own.as_u64().unwrap()).unwrap().phase != Phase::Stopped {
+        assert!(begun.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }

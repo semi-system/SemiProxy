@@ -465,7 +465,10 @@ void HistoryPage::openMenu(const QPoint &place)
     }
     menu.addSeparator();
     menu.addAction(tr("Copy URL"), this, [row] { QGuiApplication::clipboard()->setText(row.url); });
-    menu.addAction(tr("Copy as curl command (bash)"), this, [this, row] { QGuiApplication::clipboard()->setText(m_core->copyAsCurl(row.id)); });
+    menu.addAction(tr("Copy as curl command (bash)"), this, [this, row] {
+        // As it is shown, or as it was passed on.
+        QGuiApplication::clipboard()->setText(m_core->copyAsCurl(row.id, row.id != m_id || m_editedRequest));
+    });
     menu.exec(m_table->viewport()->mapToGlobal(place));
 }
 

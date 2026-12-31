@@ -227,7 +227,7 @@ impl Tools {
             tool(
                 "stop_attack",
                 "Stop an attack",
-                "What was sent already stays.",
+                "Only one that you have started. What was sent already stays.",
                 json!({ "attack_id": number("From start_attack") }),
                 &["attack_id"],
             ),
@@ -242,7 +242,7 @@ impl Tools {
         let sends = SENDING.contains(&name);
         let outcome = if sends && !self.rights.send {
             Err("The user only lets you read. They can allow sending in the settings of SemiProxy".to_owned())
-        } else if self.is_another_project(&engine) && name != "get_scope" {
+        } else if self.is_another_project(&engine, name == "get_scope") {
             Err("Another project is open now, in which every id means something else. Nothing was done. Begin again with get_scope"
                 .to_owned())
         } else if name == "send_request" {
@@ -285,15 +285,24 @@ impl Tools {
         if self.rights.hide { self.secrets.hide(host, text) } else { text.to_owned() }
     }
 
+    fn hide_all<'a>(&self, texts: impl IntoIterator<Item = (&'a str, &'a str)>) -> std::vec::IntoIter<String> {
+        let texts = texts.into_iter();
+        let hidden = if self.rights.hide { self.secrets.hide_all(texts) } else { texts.map(|(_, text)| text.to_owned()).collect() };
+        hidden.into_iter()
+    }
+
     fn hide_value(&self, host: &str, value: &str) -> String {
         if self.rights.hide { self.secrets.hide_value(host, value) } else { value.to_owned() }
     }
 
-    /// Whether there is another project than the last time.
-    fn is_another_project(&self, engine: &Engine) -> bool {
+    /// Whether there is another project than the one that was looked at with `get_scope` the last time.
+    fn is_another_project(&self, engine: &Engine, begins: bool) -> bool {
         let now = engine.project_number();
         let mut known = self.project.lock().unwrap_or_else(PoisonError::into_inner);
-        known.replace(now).is_some_and(|before| before != now)
+        if begins {
+            *known = Some(now);
+        }
+        *known.get_or_insert(now) != now
     }
 
     /// A request as it goes out, with everything that was hidden, and whether there was anything.
@@ -400,17 +409,23 @@ impl Tools {
         })?;
         let before = whole(arguments, "before_id").map_or(u64::MAX, |id| id as u64);
         let some: Vec<_> = ids.iter().copied().filter(|id| *id < before).take(limit(arguments)).collect();
-        let rows = store.rows(&some).map_err(|error| error.to_string())?.into_iter().map(|row| {
+        let rows = store.rows(&some).map_err(|error| error.to_string())?;
+        let urls: Vec<_> = rows.iter().map(semi_core::store::Row::url).collect();
+        let texts =
+            rows.iter().zip(&urls).flat_map(|(row, url)| [url, &row.title, &row.notes].map(|text| (row.host.as_str(), text.as_str())));
+        let mut hidden = self.hide_all(texts);
+        let mut next = || hidden.next().unwrap_or_default();
+        let rows = rows.iter().map(|row| {
             let mut shown = json!({
                 "id": row.id,
                 "method": row.method,
-                "url": self.hide(&row.host, &row.url()),
+                "url": next(),
                 "status": row.status,
                 "length": row.length,
                 "type": row.mime,
                 "time_ms": row.started_ms,
             });
-            for (name, value) in [("title", &row.title), ("notes", &row.notes)] {
+            for (name, value) in [("title", next()), ("notes", next())] {
                 if !value.is_empty() {
                     shown[name] = json!(value);
                 }
@@ -418,7 +433,7 @@ impl Tools {
             if row.edited {
                 shown["edited"] = json!(true);
             }
-            if let Some(error) = row.error.filter(|_| row.state != State::Done) {
+            if let Some(error) = row.error.as_ref().filter(|_| row.state != State::Done) {
                 shown["error"] = json!(error);
             }
             shown
@@ -445,12 +460,19 @@ impl Tools {
     }
 
     fn site_map(&self, engine: &Engine, arguments: &Value) -> Outcome {
-        let path = strings(arguments, "path");
-        let children = engine.site_children(&path, flag(arguments, "in_scope"));
+        let mut path = strings(arguments, "path");
+        let host = path.first().and_then(|site| Target::from_url(site)).map(|(target, _)| target.host).unwrap_or_default();
+        for name in &mut path {
+            // It may be one that was hidden in the answer before.
+            *name = self.secrets.reveal(&host, name, &|_| false)?.0;
+        }
+        let mut children = engine.site_children(&path, flag(arguments, "in_scope"));
+        children.truncate(1000);
+        let mut hidden = self.hide_all(children.iter().flat_map(|item| [(host.as_str(), item.name.as_str()), (&host, &item.url)]));
+        let mut next = || hidden.next().unwrap_or_default();
         let shown = children
-            .into_iter()
-            .take(1000)
-            .map(|item| json!({ "name": item.name, "url": item.url, "has_children": item.has_children, "requested": item.requested }));
+            .iter()
+            .map(|item| json!({ "name": next(), "url": next(), "has_children": item.has_children, "requested": item.requested }));
         Ok(json!({ "children": shown.collect::<Vec<_>>() }))
     }
 
@@ -459,21 +481,27 @@ impl Tools {
         let before = whole(arguments, "before_id").map_or(u64::MAX, |id| id as u64);
         let exchange = whole(arguments, "exchange_id").map(|id| id as u64);
         let found = engine.frames_before(&filter, exchange, before, limit(arguments)).map_err(|error| error.to_string())?;
-        let shown = found.into_iter().map(|(row, data)| {
-            let host = Target::from_url(&row.url).map(|(target, _)| target.host).unwrap_or_default();
-            let said = String::from_utf8(data).map_or_else(
-                |bytes| format!("({} bytes that are no text)", bytes.as_bytes().len()),
-                |said| self.hide(&host, &said).chars().take(4000).collect(),
-            );
+        let texts: Vec<_> = found
+            .into_iter()
+            .map(|(row, data)| {
+                let host = Target::from_url(&row.url).map(|(target, _)| target.host).unwrap_or_default();
+                let said = String::from_utf8(data).unwrap_or_else(|bytes| format!("({} bytes that are no text)", bytes.as_bytes().len()));
+                (host, row, said)
+            })
+            .collect();
+        let mut hidden =
+            self.hide_all(texts.iter().flat_map(|(host, row, said)| [&row.url, said].map(|text| (host.as_str(), text.as_str()))));
+        let mut next = || hidden.next().unwrap_or_default();
+        let shown = texts.iter().map(|(_, row, _)| {
             json!({
                 "id": row.id,
                 "exchange_id": row.exchange,
-                "url": self.hide(&host, &row.url),
+                "url": next(),
                 "direction": if row.outgoing { "to_server" } else { "to_client" },
                 "type": format!("{:?}", row.kind).to_lowercase(),
                 "length": row.length,
                 "time_ms": row.time_ms,
-                "message": said,
+                "message": next().chars().take(4000).collect::<String>(),
             })
         });
         Ok(json!({ "messages": shown.collect::<Vec<_>>() }))
@@ -524,14 +552,13 @@ impl Tools {
         let from = whole(arguments, "from").unwrap_or(0);
         let (found, rows) =
             engine.attack_rows(id, column, flag(arguments, "descending"), text(arguments, "text"), from, limit(arguments))?;
-        let shown = rows.into_iter().map(|row| {
-            // What was taken out of an answer has lost its name, but the answer tells whether it is a secret.
-            if self.rights.hide
-                && row.extracts.iter().any(|text| !text.is_empty())
-                && let Ok(Some(view)) = engine.attack_message(id, row.number, Side::Response)
-            {
-                self.hide(host, &String::from_utf8_lossy(&[view.head, view.pretty].concat()));
+        // What was taken out of an answer has lost its name, but the answer tells whether it is a secret. All are read first.
+        for row in rows.iter().filter(|row| self.rights.hide && row.extracts.iter().any(|text| !text.is_empty())) {
+            if let Ok(Some(view)) = engine.attack_message(id, row.number, Side::Response) {
+                self.secrets.learn(host, &String::from_utf8_lossy(&[view.head, view.pretty].concat()));
             }
+        }
+        let shown = rows.into_iter().map(|row| {
             let hide = |texts: &[String]| texts.iter().map(|text| self.hide_value(host, text)).collect::<Vec<_>>();
             json!({
                 "number": row.number,
@@ -716,8 +743,12 @@ impl Tools {
 
     fn stop_attack(&self, engine: &Engine, arguments: &Value) -> Outcome {
         let id = needed(arguments, "attack_id")?;
+        // Those of the user may have run for hours, and cannot go on again.
+        if !engine.attack(id).is_some_and(|attack| attack.config.confined) {
+            return Err("You did not start an attack with this id".into());
+        }
         engine.attack_set_phase(id, Phase::Stopped);
-        Ok(json!({ "stopped": engine.attacks().iter().any(|attack| attack.id == id) }))
+        Ok(json!({ "stopped": true }))
     }
 }
 

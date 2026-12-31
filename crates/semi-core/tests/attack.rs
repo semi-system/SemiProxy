@@ -378,3 +378,27 @@ fn every_column_has_its_own_order() {
     assert_eq!(order(ResultColumn::Matches(5)), [0, 1, 2, 3]);
     assert_eq!(order(ResultColumn::FirstByte).len(), 4);
 }
+
+#[test]
+fn no_more_texts_are_looked_for_than_can_be_told_apart() {
+    let one = |text: &str| Match { text: text.into(), regex: false };
+    let mut config = config(1, "GET /§x§ HTTP/1.1\r\n\r\n", &["a"]);
+    config.matches = (0..64).map(|at| one(&at.to_string())).collect();
+    assert!(config.check().is_ok());
+    config.matches.push(one("last"));
+    assert!(config.check().unwrap_err().contains("At most 64"));
+}
+
+#[test]
+fn counting_failures_does_not_read_every_result() {
+    let setup = setup();
+    let plan: String = setup
+        .engine
+        .store()
+        .read(|database| {
+            let sql = "EXPLAIN QUERY PLAN SELECT count(*) FROM attack_result WHERE attack = 1 AND status IS NULL AND error IS NOT NULL";
+            Ok(database.query_row(sql, [], |row| row.get(3))?)
+        })
+        .unwrap();
+    assert!(plan.contains("attack_failures"), "{plan}");
+}

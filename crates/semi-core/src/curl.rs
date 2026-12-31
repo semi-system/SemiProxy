@@ -8,7 +8,9 @@ use crate::store::Message;
 pub fn to_curl(url: &str, request: &Message) -> String {
     let head = parse_head(&request.head).ok().flatten();
     let method = head.as_ref().and_then(|head| head.request()).map_or(&b"GET"[..], |(method, ..)| method);
-    let mut command = format!("curl --http1.1 --path-as-is --globoff -i -k -X {}", quote(method));
+    // With only another name for the method it would wait for a body, which never comes.
+    let asks = if method == b"HEAD" && request.body.is_empty() { "-I".to_owned() } else { format!("-X {}", quote(method)) };
+    let mut command = format!("curl --http1.1 --path-as-is --globoff -i -k {asks}");
     let host = url.split('/').nth(2).unwrap_or_default().as_bytes();
     for (name, value) in head.iter().flat_map(|head| head.fields()) {
         // It counts for itself, and names the host by itself.

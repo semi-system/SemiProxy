@@ -153,7 +153,7 @@ mod ffi {
         remade: bool,
         /// How many rows, which row, which request, or which tab.
         number: u64,
-        /// The new entry of a tab.
+        /// The new entry of a tab, or 0 if it could not be kept.
         entry: u64,
         /// What went wrong, or the file of the project.
         text: String,
@@ -372,7 +372,7 @@ mod ffi {
         /// `edited` is the message as it was passed on, if it was changed.
         fn load_message(self: &Core, id: u64, response: bool, edited: bool) -> u64;
         fn annotate(self: &Core, id: u64, notes: &str, color: u8);
-        fn copy_as_curl(self: &Core, id: u64) -> Result<String>;
+        fn copy_as_curl(self: &Core, id: u64, edited: bool) -> Result<String>;
         fn listen(self: &Core, addresses: Vec<String>) -> Result<()>;
         fn set_passthrough(self: &Core, hosts: Vec<String>);
         fn set_servers(self: &Core, http2: bool, upstream: UpstreamItem);
@@ -411,7 +411,6 @@ mod ffi {
         fn set_replace_rules(self: &Core, rules: &str);
         /// Why the first of these rules that does nothing does nothing.
         fn replace_problem(rules: &str) -> String;
-        fn in_scope(self: &Core, url: &str) -> bool;
 
         fn repeater_tabs(self: &Core) -> Vec<TabItem>;
         /// Without a name it gets the next number.
@@ -596,8 +595,8 @@ impl Core {
         let _ = guard(|| self.0.annotate(id, notes, color));
     }
 
-    fn copy_as_curl(&self, id: u64) -> Result<String, String> {
-        guarded(|| self.0.copy_as_curl(id))
+    fn copy_as_curl(&self, id: u64, edited: bool) -> Result<String, String> {
+        guarded(|| self.0.copy_as_curl(id, version(edited)))
     }
 
     fn listen(&self, addresses: Vec<String>) -> Result<(), String> {
@@ -728,10 +727,6 @@ impl Core {
 
     fn set_replace_rules(&self, rules: &str) {
         let _ = guard(|| Rules::from_json(rules).map(|rules| self.0.set_replace_rules(rules)));
-    }
-
-    fn in_scope(&self, url: &str) -> bool {
-        guard(|| self.0.scope().contains(url)).unwrap_or(false)
     }
 
     fn repeater_tabs(&self) -> Vec<TabItem> {

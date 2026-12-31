@@ -2,10 +2,10 @@
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use tokio::sync::oneshot;
 
+use crate::now_ms;
 use crate::replace::{Ready, Rules};
 use crate::scope::Scope;
 use crate::store::Side;
@@ -197,8 +197,7 @@ impl Interceptor {
     /// Puts a message into the queue. It leaves it with the ticket, whatever happens.
     pub(crate) fn hold(self: &Arc<Self>, mut held: Held, content: Vec<u8>) -> Ticket {
         let (answer, verdict) = oneshot::channel();
-        let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-        held.since_ms = i64::try_from(since.as_millis()).unwrap_or(i64::MAX);
+        held.since_ms = now_ms();
         let mut state = self.state();
         state.last += 1;
         held.id = state.last;

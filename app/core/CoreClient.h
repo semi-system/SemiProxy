@@ -31,7 +31,7 @@ public:
     // `edited` is the message as it was passed on, if it was changed.
     quint64 loadMessage(quint64 id, bool response, bool edited = false);
     void annotate(quint64 id, const QString &notes, int color);
-    QString copyAsCurl(quint64 id) const;
+    QString copyAsCurl(quint64 id, bool edited = false) const;
 
     // Messages of WebSockets.
     void filterFrames(const QString &text, bool inScope);
@@ -51,7 +51,6 @@ public:
     void addToScope(const QString &start, bool include); // or what is excluded from it
     // What is below the place in the site map to which these names lead.
     QList<SiteItem> siteChildren(const QStringList &names, bool inScopeOnly) const;
-    bool isInScope(const QString &url) const;
     static QString scopeProblem(const ScopeRule &rule); // or nothing
 
     QList<ReplaceRule> replaceRules(bool *inScopeOnly = nullptr) const;

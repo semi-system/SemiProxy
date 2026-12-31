@@ -171,6 +171,12 @@ void RepeaterTab::done(quint64 entry)
 {
     // Without it an AI has sent something from here, and not the user.
     const bool mine = std::exchange(m_sending, false);
+    if (!entry) {
+        showButtons();
+        if (mine)
+            m_status->setText(tr("It was sent, but the answer could not be kept"));
+        return;
+    }
     const bool typed = m_request->bytes() != (mine ? m_sent : m_shown);
     const bool browsed = mine && m_request->bytes() == m_shown;
     const bool atEnd = m_at == m_entries.size() - 1;

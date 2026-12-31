@@ -1,10 +1,9 @@
 //! Requests that somebody works on, and everything that was sent with them. All of it lives in the project.
 
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use rusqlite::{Connection, OptionalExtension, params};
 use semi_http::parse_head;
 
+use crate::now_ms;
 use crate::sender::{Sent, Target};
 use crate::store::{Store, StoreError};
 
@@ -32,11 +31,6 @@ pub struct Entry {
     /// Why there is no answer, or what is wrong with it.
     pub problem: Option<String>,
     pub sent_ms: i64,
-}
-
-fn now_ms() -> i64 {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-    i64::try_from(now.as_millis()).unwrap_or(i64::MAX)
 }
 
 pub(crate) fn tabs(store: &Store) -> Result<Vec<Tab>, StoreError> {

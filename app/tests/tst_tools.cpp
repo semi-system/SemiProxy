@@ -222,6 +222,17 @@ private slots:
         QTRY_VERIFY(tab->requestPane()->editor()->bytes().startsWith("GET /two"));
     }
 
+    void anAnswerThatCannotBeKeptIsNotWaitedFor()
+    {
+        m_origin->answer.clear();
+        RepeaterTab *tab = newTab("GET / HTTP/1.1\r\n\r\n");
+        QTest::mouseClick(button(tab, u"send"_s), Qt::LeftButton);
+        QVERIFY(!button(tab, u"send"_s)->isEnabled());
+        emit m_core->repeaterDone(m_core->repeaterTabs().last().id, 0);
+        QVERIFY(button(tab, u"send"_s)->isEnabled() && tab->entryCount() == 0);
+        QVERIFY(tab->statusText().contains(u"could not be kept"_s));
+    }
+
     void aRequestCanBeCancelled()
     {
         m_origin->answer.clear();

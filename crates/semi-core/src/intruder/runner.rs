@@ -2,7 +2,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use regex::bytes::{Regex, RegexBuilder};
 use rusqlite::{Connection as Database, OptionalExtension, params};
@@ -13,6 +13,7 @@ use tokio::task::JoinSet;
 
 use super::attack::{Attack, Kind, Shot};
 use super::payloads::PayloadSet;
+use crate::now_ms;
 use crate::proxy::connect::{Place, Server, connect};
 use crate::proxy::http::is_waiting;
 use crate::proxy::upstream::Route;
@@ -116,6 +117,10 @@ impl Config {
     }
 
     fn patterns(&self) -> Result<Patterns, String> {
+        // Every one of them is a bit of a number.
+        if self.matches.len() > 64 {
+            return Err(format!("At most 64 texts can be looked for, and these are {}", self.matches.len()));
+        }
         let build = |text: &str| {
             let regex = RegexBuilder::new(text).case_insensitive(true).multi_line(true).build();
             regex.map_err(|error| crate::filter::explain(&error))
@@ -493,11 +498,6 @@ fn write(database: &Database, id: u64, outcomes: &[Outcome]) -> Result<(), Store
 }
 
 // What is kept in the project.
-
-pub(crate) fn now_ms() -> i64 {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-    i64::try_from(now.as_millis()).unwrap_or(i64::MAX)
-}
 
 pub(crate) fn create(store: &Store, name: &str, config: &Config, total: Option<u64>) -> Result<u64, StoreError> {
     let (name, config) = (name.to_owned(), config.to_json());

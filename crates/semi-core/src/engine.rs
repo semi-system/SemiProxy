@@ -26,6 +26,7 @@ use crate::intruder::attack::Kind;
 use crate::intruder::payloads::PayloadSet;
 use crate::intruder::runner::{self, AttackInfo, Config, Phase, Progress, ResultColumn, ResultRow};
 use crate::intruder::template::auto_mark;
+use crate::now_ms;
 use crate::proxy::intercept::Interceptor;
 use crate::proxy::upstream::Route;
 use crate::proxy::{ListenResult, Proxy, ProxyConfig, Services};
@@ -72,7 +73,7 @@ pub enum Event {
     },
     /// Other messages wait in Intercept than before.
     HeldChanged,
-    /// Something was sent, and is now the last entry of its tab.
+    /// Something was sent, and is now the last entry of its tab. The entry is 0 if it could not be kept.
     RepeaterDone {
         tab: u64,
         entry: u64,
@@ -428,7 +429,7 @@ impl Engine {
             total,
             sent: 0,
             failed: 0,
-            started_ms: runner::now_ms(),
+            started_ms: now_ms(),
             problem: None,
             config: config.clone(),
         };
@@ -573,11 +574,7 @@ impl Engine {
     pub fn request_of(&self, id: u64, version: Version) -> Result<(Target, Vec<u8>), StoreError> {
         let store = self.store();
         let row = store.rows(&[id])?.pop().ok_or_else(|| StoreError::Io("The request is gone".into()))?;
-        let message = match store.message_of(id, Side::Request, version)? {
-            Some(message) => message,
-            // It was passed on as it came.
-            None => store.message(id, Side::Request)?,
-        };
+        let message = request_in(&store, id, version)?;
         let target = Target { host: row.host, port: row.port, tls: row.tls, sni: None };
         Ok((target, fit_length(&[message.head, message.body].concat())))
     }
@@ -609,7 +606,10 @@ impl Engine {
             let _ = tokio::task::spawn_blocking(move || match repeater::remember(&store, tab, &target, request, result, total_ms) {
                 Ok(Some(entry)) => events.push(Event::RepeaterDone { tab, entry }),
                 Ok(None) => {}
-                Err(error) => events.push(Event::StoreProblem(error.to_string())),
+                Err(error) => {
+                    events.push(Event::StoreProblem(error.to_string()));
+                    events.push(Event::RepeaterDone { tab, entry: 0 });
+                }
             })
             .await;
         });
@@ -752,10 +752,15 @@ impl Engine {
     }
 
     /// A request as a command for the shell.
-    pub fn copy_as_curl(&self, id: u64) -> Result<String, StoreError> {
+    pub fn copy_as_curl(&self, id: u64, version: Version) -> Result<String, StoreError> {
         let store = self.store();
-        let url = store.rows(&[id])?.pop().map_or(String::new(), |row| row.url());
-        Ok(to_curl(&url, &store.message(id, Side::Request)?))
+        let row = store.rows(&[id])?.pop().ok_or_else(|| StoreError::Io("The request is gone".into()))?;
+        let request = request_in(&store, id, version)?;
+        // It may have been changed as well.
+        let head = parse_head(&request.head).ok().flatten();
+        let target = head.as_ref().and_then(|head| head.request()).map_or(row.target.as_bytes(), |(_, target, _)| target);
+        let url = crate::store::url(row.tls, &row.host, row.port, &String::from_utf8_lossy(target));
+        Ok(to_curl(&url, &request))
     }
 
     /// By this a browser recognizes our authority.
@@ -1011,6 +1016,14 @@ async fn end_attacks(attacks: HashMap<u64, Arc<OpenAttack>>) {
         if let Some(task) = task {
             let _ = tokio::time::timeout(STOP_WITHIN, task).await;
         }
+    }
+}
+
+/// A request in this version, or as it came if it was not changed.
+fn request_in(store: &Store, id: u64, version: Version) -> Result<Message, StoreError> {
+    match store.message_of(id, Side::Request, version)? {
+        Some(message) => Ok(message),
+        None => store.message(id, Side::Request),
     }
 }
 

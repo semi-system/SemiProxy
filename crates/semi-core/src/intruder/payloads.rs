@@ -1,9 +1,10 @@
 //! Where payloads come from. They are made when they are needed, because there can be more of them than fit into memory.
 
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::SystemTime;
 
 use regex::bytes::Regex;
@@ -144,18 +145,23 @@ impl PayloadSet {
     }
 }
 
-/// Counts only if the file is another one than the last time: it can be very large, and is asked for again and again.
+/// Counts only if the file is another one than the last time: it can be very large, and is asked for again and again. There can be one
+/// for every place.
 fn count_lines(path: &Path, count: impl FnOnce() -> Result<u64, String>) -> Result<u64, String> {
-    static LAST: Mutex<Option<(PathBuf, u64, SystemTime, u64)>> = Mutex::new(None);
+    /// Its size, when it was changed, and how many lines it has.
+    type Counted = (u64, SystemTime, u64);
+    static KNOWN: LazyLock<Mutex<HashMap<PathBuf, Counted>>> = LazyLock::new(Mutex::default);
     let about = std::fs::metadata(path).ok().and_then(|about| Some((about.len(), about.modified().ok()?)));
-    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
-    if let (Some((known, size, time, lines)), Some((now_size, now_time))) = (&*last, about)
-        && (known.as_path(), *size, *time) == (path, now_size, now_time)
+    let mut known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
+    if let (Some(&(size, time, lines)), Some(now)) = (known.get(path), about)
+        && (size, time) == now
     {
-        return Ok(*lines);
+        return Ok(lines);
     }
     let lines = count()?;
-    *last = about.map(|(size, time)| (path.to_owned(), size, time, lines));
+    if let Some((size, time)) = about {
+        known.insert(path.to_owned(), (size, time, lines));
+    }
     Ok(lines)
 }
 
@@ -254,5 +260,26 @@ fn change_case(payload: Vec<u8>, change: impl Fn(&str) -> String) -> Vec<u8> {
     match str::from_utf8(&payload) {
         Ok(text) => change(text).into_bytes(),
         Err(_) => payload,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_file_is_counted_once() {
+        let folder = std::env::temp_dir();
+        let files = ["one", "two"].map(|name| folder.join(format!("semiproxy-lines-{name}-{}", std::process::id())));
+        for file in &files {
+            std::fs::write(file, "a\nb\n").unwrap();
+            assert_eq!(count_lines(file, || Ok(2)), Ok(2));
+        }
+        for file in &files {
+            assert_eq!(count_lines(file, || Err("counted again".into())), Ok(2));
+            std::fs::write(file, "a\nb\nc\n").unwrap();
+            assert_eq!(count_lines(file, || Ok(3)), Ok(3), "it has changed");
+            std::fs::remove_file(file).unwrap();
+        }
     }
 }

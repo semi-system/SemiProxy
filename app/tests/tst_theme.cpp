@@ -1,3 +1,4 @@
+#include "CoreClient.h"
 #include "MainWindow.h"
 #include "Tokens.h"
 
@@ -74,7 +75,8 @@ private slots:
 
     void tabsFollowBurpOrder()
     {
-        MainWindow window;
+        const std::unique_ptr<CoreClient> core = CoreClient::open(m_folder.path(), nullptr);
+        MainWindow window(core.get());
         QCOMPARE(window.tabTexts(), QStringList({u"Target"_s, u"Proxy"_s, u"Intruder"_s, u"Repeater"_s, u"Decoder"_s, u"Comparer"_s}));
     }
 
@@ -92,7 +94,8 @@ private slots:
     {
         QFETCH(int, key);
         QFETCH(int, tab);
-        MainWindow window;
+        const std::unique_ptr<CoreClient> core = CoreClient::open(m_folder.path(), nullptr);
+        MainWindow window(core.get());
         window.show();
         QVERIFY(QTest::qWaitForWindowActive(&window));
         window.showTab(MainWindow::Comparer);

@@ -52,9 +52,15 @@ pub fn forget_place(folder: &Path) {
 
 /// Something that nobody can guess.
 pub fn new_token() -> String {
-    let mut bytes = [0; 24];
-    let _ = openssl::rand::rand_bytes(&mut bytes);
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    random::<24>().iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Fails loudly: with zeros in its place everybody could guess what has to stay secret.
+#[allow(clippy::expect_used)]
+fn random<const SIZE: usize>() -> [u8; SIZE] {
+    let mut bytes = [0; SIZE];
+    openssl::rand::rand_bytes(&mut bytes).expect("random bytes");
+    bytes
 }
 
 impl Server {

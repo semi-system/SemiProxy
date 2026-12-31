@@ -1,6 +1,6 @@
 //! The hosts and folders of everything that was seen, as a tree.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -97,7 +97,7 @@ pub(crate) struct Keeper {
 
 impl Keeper {
     pub fn run(mut self, queue: &Receiver<SiteWork>) {
-        let mut seen: Vec<bool> = Vec::new();
+        let mut seen = HashSet::new();
         let mut waiting: Vec<u64> = Vec::new();
         let mut anew = true;
         let mut due = Some(Instant::now());
@@ -140,7 +140,7 @@ impl Keeper {
     }
 
     /// Puts all rows into a new tree, or those that wait into the one that is there. Tells whether there was anything new.
-    fn read(&self, all: bool, seen: &mut Vec<bool>, waiting: &mut Vec<u64>) -> Result<bool, StoreError> {
+    fn read(&self, all: bool, seen: &mut HashSet<u64>, waiting: &mut Vec<u64>) -> Result<bool, StoreError> {
         const COLUMNS: &str = "SELECT id, tls, host, port, target, method FROM exchange";
         let scope = self.store.scope();
         let mut anew = Site::default();
@@ -158,7 +158,7 @@ impl Keeper {
             } else {
                 let mut statement = connection.prepare(&format!("{COLUMNS} WHERE id = ?1"))?;
                 for id in waiting.drain(..) {
-                    if !seen.get(place(id)).is_some_and(|seen| *seen) {
+                    if !seen.contains(&id) {
                         found.extend(statement.query_row([id.cast_signed()], |row| take(row, seen)).optional()?.flatten());
                     }
                 }
@@ -175,17 +175,9 @@ impl Keeper {
     }
 }
 
-fn place(id: u64) -> usize {
-    usize::try_from(id).unwrap_or(usize::MAX)
-}
-
 /// The address of a row that was not there before. Tunnels have none.
-fn take(row: &Row<'_>, seen: &mut Vec<bool>) -> rusqlite::Result<Option<String>> {
-    let id = place(row.get::<_, i64>(0)?.cast_unsigned());
-    if seen.len() <= id {
-        seen.resize(id + 1, false);
-    }
-    if std::mem::replace(&mut seen[id], true) || row.get_ref(5)?.as_str()? == "CONNECT" {
+fn take(row: &Row<'_>, seen: &mut HashSet<u64>) -> rusqlite::Result<Option<String>> {
+    if !seen.insert(row.get::<_, i64>(0)?.cast_unsigned()) || row.get_ref(5)?.as_str()? == "CONNECT" {
         return Ok(None);
     }
     Ok(Some(url(row.get(1)?, row.get_ref(2)?.as_str()?, row.get(3)?, row.get_ref(4)?.as_str()?)))

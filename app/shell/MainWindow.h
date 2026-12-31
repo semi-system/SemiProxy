@@ -31,8 +31,7 @@ public:
     // Asks for a file to save to, or else to open. Empty if there is none.
     using FilePicker = std::function<QString(bool save)>;
 
-    // Without a core there is only the frame.
-    explicit MainWindow(CoreClient *core = nullptr, QWidget *parent = nullptr);
+    explicit MainWindow(CoreClient *core, QWidget *parent = nullptr);
 
     // Listens as the settings say, and offers what a crash has left.
     void start();
@@ -40,7 +39,6 @@ public:
     void openBrowser();
     void openPath(const QString &path); // a project
 
-    void setProxyPage(ProxyTab tab, QWidget *page);
     void showTab(Tab tab);
     void showProxyTab(ProxyTab tab); // and the tab of the proxy
     QString proxyTabText(ProxyTab tab) const;
@@ -59,7 +57,7 @@ private:
     void makeIntruderMenu();
     void makeRepeaterMenu();
     void markTab(Tab tab, bool isNew); // that something was put there
-    void setTabPage(Tab tab, QWidget *page);
+    void makePages();
     void connectCore();
     void openSettings();
     void showProject();

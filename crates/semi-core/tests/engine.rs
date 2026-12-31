@@ -679,3 +679,57 @@ fn what_was_typed_for_one_project_does_not_go_into_the_next_one() {
     setup.runtime.block_on(setup.engine.store().flush());
     assert_eq!(setup.engine.repeater_tabs()[0].request, b"in time");
 }
+
+#[test]
+fn a_file_with_a_strange_number_can_be_opened() {
+    let setup = setup();
+    let path = setup.folder.path().join("strange.semi");
+    let store = Store::create_temp(&setup.folder.path().join("other")).unwrap();
+    store
+        .write(|database| {
+            database.execute(
+                "INSERT INTO exchange(id, host, port, tls, method, target, params, started_ms, request_head)
+                 VALUES (9000000000000000000, 'a.test', 80, 0, 'GET', '/', 0, 0, x'')",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    store.save_as(&path).unwrap();
+    drop(store);
+    opened(&setup, setup.engine.open_project(&path)).unwrap();
+    let begun = Instant::now();
+    while setup.engine.site_children(&[], false).is_empty() {
+        assert!(begun.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn the_repeater_ends_although_nothing_can_be_kept() {
+    let setup = setup();
+    let addr = server(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+    let target = Target { host: "127.0.0.1".into(), port: addr.port(), tls: false, sni: None };
+    let tab = setup.engine.repeater_add(None, &target, b"").unwrap();
+    setup.engine.store().write(|database| Ok(database.execute_batch("DROP TABLE repeater_entry")?)).unwrap();
+    setup.engine.repeater_send(tab, &target, b"GET / HTTP/1.1\r\n\r\n", &SendOptions::default());
+    assert_eq!(sent(&setup, tab), 0);
+}
+
+#[test]
+fn a_command_is_what_was_passed_on() {
+    let setup = setup();
+    let store = setup.engine.store();
+    let id = setup.runtime.block_on(async {
+        let head = b"GET /old HTTP/1.1\r\nHost: a.test\r\n\r\n".to_vec();
+        let (host, method, target) = ("a.test".into(), "GET".into(), "/old".into());
+        let id = store.begin(Start { host, port: 80, tls: false, method, target, head, started_ms: 0 }).await;
+        store.edited(id, Side::Request, b"GET /new HTTP/1.1\r\nHost: a.test\r\nX-Added: yes\r\n\r\n".to_vec(), None).await;
+        store.flush().await;
+        id
+    });
+    let edited = setup.engine.copy_as_curl(id, Version::Edited).unwrap();
+    assert!(edited.contains("-H 'X-Added: yes'") && edited.ends_with("'http://a.test/new'"), "{edited}");
+    let original = setup.engine.copy_as_curl(id, Version::Original).unwrap();
+    assert!(!original.contains("X-Added") && original.ends_with("'http://a.test/old'"), "{original}");
+}

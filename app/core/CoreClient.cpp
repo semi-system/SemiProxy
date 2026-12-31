@@ -247,10 +247,10 @@ void CoreClient::annotate(quint64 id, const QString &notes, int color)
     d->core->annotate(id, text(notes), quint8(color));
 }
 
-QString CoreClient::copyAsCurl(quint64 id) const
+QString CoreClient::copyAsCurl(quint64 id, bool edited) const
 {
     QString command;
-    attempt([&] { command = text(d->core->copy_as_curl(id)); });
+    attempt([&] { command = text(d->core->copy_as_curl(id, edited)); });
     return command;
 }
 
@@ -334,11 +334,6 @@ QList<SiteItem> CoreClient::siteChildren(const QStringList &names, bool inScopeO
     for (const semi::SiteItem &item : d->core->site_children(list(names), inScopeOnly))
         items.append({text(item.name), text(item.url), item.has_children, item.requested});
     return items;
-}
-
-bool CoreClient::isInScope(const QString &url) const
-{
-    return d->core->in_scope(text(url));
 }
 
 QString CoreClient::scopeProblem(const ScopeRule &rule)

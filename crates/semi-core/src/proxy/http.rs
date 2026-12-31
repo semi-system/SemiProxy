@@ -5,7 +5,7 @@ use std::pin::pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::Poll;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use semi_http::{
     BodyError, BodyReader, Framing, Head, decode_body, fit_length, message_parts, parse_head, remove_header, request_framing,
@@ -20,6 +20,7 @@ use super::intercept::{Held, Interceptor, LARGEST, Question, Verdict};
 use super::upstream::Forward;
 use super::{Connection, Context, tunnel};
 use crate::http2::{END, in_chunks};
+use crate::now_ms;
 use crate::store::{Finish, Side, Start, State, Store, kind_of};
 use crate::tls::Offer;
 use crate::websocket::{self, Frames, Reader};
@@ -93,11 +94,6 @@ struct Answer {
     upgraded: Option<Head>,
     /// What was wrong with it, although all of it was passed on.
     fault: Option<String>,
-}
-
-fn now_ms() -> i64 {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-    i64::try_from(now.as_millis()).unwrap_or(i64::MAX)
 }
 
 /// An exchange in the store. However it ends, the store gets to know.

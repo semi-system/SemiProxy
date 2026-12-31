@@ -8,6 +8,7 @@ use flate2::{Decompress, FlushDecompress, Status};
 use rusqlite::{OptionalExtension, params};
 
 use crate::filter::Cancel;
+use crate::scope::Scope;
 use crate::store::{Store, StoreError, connect_reader, url};
 
 /// More of a single message is not kept.
@@ -305,10 +306,39 @@ pub(crate) fn rows(store: &Store, ids: &[u64]) -> Result<Vec<WsRow>, StoreError>
     })
 }
 
+/// A filter that is ready to be asked.
+struct Wanted {
+    words: Vec<String>,
+    scope: Option<Scope>,
+}
+
+impl Wanted {
+    fn new(store: &Store, filter: &WsFilter) -> Wanted {
+        let words = filter.text.split_whitespace().map(str::to_lowercase).collect();
+        Wanted { words, scope: filter.in_scope.then(|| store.scope()) }
+    }
+
+    /// For a row with the scheme, the host, the port, the target and what was said from the second column on.
+    fn has(&self, row: &rusqlite::Row<'_>) -> rusqlite::Result<bool> {
+        if self.words.is_empty() && self.scope.is_none() {
+            return Ok(true);
+        }
+        let address = url(row.get(1)?, row.get_ref(2)?.as_str()?, row.get(3)?, row.get_ref(4)?.as_str()?);
+        if self.scope.as_ref().is_some_and(|scope| !scope.contains(&address)) {
+            return Ok(false);
+        }
+        if self.words.is_empty() {
+            return Ok(true);
+        }
+        let said = String::from_utf8_lossy(row.get_ref(5)?.as_bytes()?).to_lowercase();
+        let address = address.to_lowercase();
+        Ok(self.words.iter().all(|word| said.contains(word.as_str()) || address.contains(word.as_str())))
+    }
+}
+
 /// The newest ones before `before` that the filter lets through, the newest first.
 pub(crate) fn search(store: &Store, filter: &WsFilter, exchange: Option<u64>, before: u64, count: usize) -> Result<Vec<u64>, StoreError> {
-    let words: Vec<_> = filter.text.split_whitespace().map(str::to_lowercase).collect();
-    let scope = filter.in_scope.then(|| store.scope());
+    let wanted = Wanted::new(store, filter);
     store.read(|connection| {
         let mut statement = connection.prepare(
             "SELECT m.id, e.tls, e.host, e.port, e.target, m.data FROM ws_message m JOIN exchange e ON e.id = m.exchange
@@ -321,14 +351,7 @@ pub(crate) fn search(store: &Store, filter: &WsFilter, exchange: Option<u64>, be
             if found.len() == count {
                 break;
             }
-            let text = |at: usize| -> rusqlite::Result<&str> { Ok(row.get_ref(at)?.as_str()?) };
-            let address = url(row.get(1)?, text(2)?, row.get(3)?, text(4)?);
-            if scope.as_ref().is_some_and(|scope| !scope.contains(&address)) {
-                continue;
-            }
-            let said = String::from_utf8_lossy(row.get_ref(5)?.as_bytes().map_err(rusqlite::Error::from)?).to_lowercase();
-            let address = address.to_lowercase();
-            if words.iter().all(|word| said.contains(word.as_str()) || address.contains(word.as_str())) {
+            if wanted.has(row)? {
                 found.push(row.get::<_, i64>(0)?.cast_unsigned());
             }
         }
@@ -420,11 +443,10 @@ impl Keeper {
 
     /// Those after `last` that the filter lets through.
     fn look(&self, filter: &WsFilter, last: &mut u64, cancel: &Cancel) -> Result<Vec<u64>, StoreError> {
-        let words: Vec<_> = filter.text.split_whitespace().map(str::to_lowercase).collect();
-        let scope = filter.in_scope.then(|| self.store.scope());
+        let wanted = Wanted::new(&self.store, filter);
         let connection = connect_reader(&self.store.path())?;
         // Reading what was said takes most of the time.
-        let data = if words.is_empty() { "''" } else { "m.data" };
+        let data = if wanted.words.is_empty() { "''" } else { "m.data" };
         let mut statement = connection.prepare(&format!(
             "SELECT m.id, e.tls, e.host, e.port, e.target, {data} FROM ws_message m JOIN exchange e ON e.id = m.exchange
              WHERE m.id > ?1 ORDER BY m.id"
@@ -436,21 +458,9 @@ impl Keeper {
                 break;
             }
             *last = row.get::<_, i64>(0)?.cast_unsigned();
-            if !words.is_empty() || scope.is_some() {
-                let text = |at: usize| -> rusqlite::Result<&str> { Ok(row.get_ref(at)?.as_str()?) };
-                let address = url(row.get(1)?, text(2)?, row.get(3)?, text(4)?);
-                if scope.as_ref().is_some_and(|scope| !scope.contains(&address)) {
-                    continue;
-                }
-                if !words.is_empty() {
-                    let said = String::from_utf8_lossy(row.get_ref(5)?.as_bytes().map_err(rusqlite::Error::from)?).to_lowercase();
-                    let address = address.to_lowercase();
-                    if !words.iter().all(|word| said.contains(word.as_str()) || address.contains(word.as_str())) {
-                        continue;
-                    }
-                }
+            if wanted.has(row)? {
+                found.push(*last);
             }
-            found.push(*last);
         }
         Ok(found)
     }

@@ -70,3 +70,10 @@ async fn curl_sends_what_was_sent() {
         assert!(sent.starts_with(&format!("POST {path} HTTP/1.1\r\n")) && sent.ends_with(&format!("\r\n\r\n{body}")), "{sent}");
     }
 }
+
+/// Otherwise curl waits for a body that never comes.
+#[test]
+fn head_is_asked_in_the_way_curl_knows() {
+    let command = to_curl("http://a.test/", &message(b"HEAD / HTTP/1.1\r\nHost: a.test\r\n\r\n", b""));
+    assert_eq!(command, "curl --http1.1 --path-as-is --globoff -i -k -I 'http://a.test/'");
+}

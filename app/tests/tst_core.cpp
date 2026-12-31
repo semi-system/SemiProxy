@@ -144,11 +144,9 @@ private slots:
 
     void scopeAndCodecs()
     {
-        QVERIFY(m_core->isInScope(u"https://a.test/"_s));
         const QList<ScopeRule> rules{{true, true, u"b.test"_s, false}};
         m_core->setScope(rules);
         QCOMPARE(m_core->scope(), rules);
-        QVERIFY(!m_core->isInScope(u"https://a.test/"_s) && m_core->isInScope(u"https://b.test/"_s));
         QVERIFY(CoreClient::scopeProblem({true, true, u"("_s, true}).contains(u"character"_s));
         QVERIFY(CoreClient::scopeProblem(rules.first()).isEmpty());
         QCOMPARE(CoreClient::encode(Codec::Base64, "a\xff"), QByteArray("Yf8="));

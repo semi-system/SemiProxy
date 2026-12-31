@@ -40,14 +40,6 @@
 
 using namespace Qt::StringLiterals;
 
-static QWidget *notYet()
-{
-    auto *label = new QLabel(MainWindow::tr("Not available yet"));
-    label->setAlignment(Qt::AlignCenter);
-    label->setForegroundRole(QPalette::PlaceholderText);
-    return label;
-}
-
 MainWindow::MainWindow(CoreClient *core, QWidget *parent)
     : QMainWindow(parent), m_core(core), m_settings(AppSettings::load()), m_tabs(new QTabWidget), m_proxyTabs(new QTabWidget),
       m_banners(new BannerBar), m_listening(new QLabel), m_project(new QLabel), m_ai(new QLabel)
@@ -61,17 +53,9 @@ MainWindow::MainWindow(CoreClient *core, QWidget *parent)
     m_project->setTextFormat(Qt::PlainText);
 
     m_proxyTabs->setDocumentMode(true);
-    for (const QString &name : {tr("Intercept"), tr("HTTP history"), tr("WebSockets history"), tr("Match and replace")})
-        m_proxyTabs->addTab(notYet(), name);
-    m_proxyTabs->setCurrentIndex(HttpHistory);
-
     m_tabs->setDocumentMode(true);
-    for (const QString &name : {tr("Target"), tr("Proxy"), tr("Intruder"), tr("Repeater"), tr("Decoder"), tr("Comparer")})
-        m_tabs->addTab(name == tr("Proxy") ? m_proxyTabs : notYet(), name);
-    m_tabs->setCurrentIndex(Proxy);
     auto *settings = new QPushButton(tr("Settings"));
     settings->setProperty("flat", true);
-    settings->setEnabled(core);
     connect(settings, &QPushButton::clicked, this, &MainWindow::openSettings);
     m_tabs->setCornerWidget(settings);
 
@@ -93,11 +77,10 @@ MainWindow::MainWindow(CoreClient *core, QWidget *parent)
     m_ai->hide();
     statusBar()->addPermanentWidget(m_project);
 
-    if (core)
-        connectCore();
+    makePages();
+    connectCore();
     makeMenus();
-    if (core)
-        showProject();
+    showProject();
 }
 
 QFileDialog *MainWindow::makeFileDialog(bool save)
@@ -114,32 +97,49 @@ QFileDialog *MainWindow::makeFileDialog(bool save)
     return dialog;
 }
 
-void MainWindow::connectCore()
+void MainWindow::makePages()
 {
     m_history = new HistoryPage(m_core);
-    setProxyPage(HttpHistory, m_history);
-    connect(m_history, &HistoryPage::browserWanted, this, &MainWindow::openBrowser);
     m_intercept = new InterceptPage(m_core);
-    setProxyPage(Intercept, m_intercept);
+    m_siteMap = new SiteMapPage(m_core);
+    m_repeater = new RepeaterPage(m_core);
+    m_intruder = new IntruderPage(m_core);
+    m_decoder = new DecoderPage;
+    m_comparer = new ComparerPage(m_core);
+    auto *target = new QTabWidget;
+    target->setObjectName(u"target"_s);
+    target->setDocumentMode(true);
+    target->addTab(m_siteMap, tr("Site map"));
+    target->addTab(new ScopePage(m_core), tr("Scope"));
+
+    // As in the enumerations.
+    m_proxyTabs->addTab(m_intercept, tr("Intercept"));
+    m_proxyTabs->addTab(m_history, tr("HTTP history"));
+    m_proxyTabs->addTab(new WebSocketsPage(m_core), tr("WebSockets history"));
+    m_proxyTabs->addTab(new ReplacePage(m_core), tr("Match and replace"));
+    m_proxyTabs->setCurrentIndex(HttpHistory);
+    m_tabs->addTab(target, tr("Target"));
+    m_tabs->addTab(m_proxyTabs, tr("Proxy"));
+    m_tabs->addTab(m_intruder, tr("Intruder"));
+    m_tabs->addTab(m_repeater, tr("Repeater"));
+    m_tabs->addTab(m_decoder, tr("Decoder"));
+    m_tabs->addTab(m_comparer, tr("Comparer"));
+    m_tabs->setCurrentIndex(Proxy);
+}
+
+void MainWindow::connectCore()
+{
+    connect(m_history, &HistoryPage::browserWanted, this, &MainWindow::openBrowser);
     connect(m_intercept, &InterceptPage::browserWanted, this, &MainWindow::openBrowser);
+    connect(m_siteMap->requests(), &HistoryPage::browserWanted, this, &MainWindow::openBrowser);
     connect(new QShortcut(Qt::CTRL | Qt::Key_T, this), &QShortcut::activated, m_intercept, &InterceptPage::toggle);
     connect(m_core, &CoreClient::heldChanged, this, [this] {
         const qsizetype held = m_core->held().size();
         m_proxyTabs->setTabText(Intercept, held ? tr("Intercept (%1)").arg(held) : tr("Intercept"));
     });
-    setProxyPage(WebSocketsHistory, new WebSocketsPage(m_core));
-    setProxyPage(MatchAndReplace, new ReplacePage(m_core));
-    m_repeater = new RepeaterPage(m_core);
-    setTabPage(Repeater, m_repeater);
-    m_intruder = new IntruderPage(m_core);
-    setTabPage(Intruder, m_intruder);
     connect(m_core, &CoreClient::repeaterTabAdded, this, [this] { markTab(Repeater, true); });
     connect(m_core, &CoreClient::intruderTabAdded, this, [this] { markTab(Intruder, true); });
     connect(m_tabs, &QTabWidget::currentChanged, this, [this](int tab) { markTab(Tab(tab), false); });
-    m_decoder = new DecoderPage;
-    setTabPage(Decoder, m_decoder);
-    m_comparer = new ComparerPage(m_core);
-    setTabPage(Comparer, m_comparer);
     connect(handover(), &Handover::toDecoder, this, [this](const QByteArray &bytes) {
         m_decoder->setInput(bytes);
         markTab(Decoder, true);
@@ -148,14 +148,6 @@ void MainWindow::connectCore()
         m_comparer->add(bytes);
         markTab(Comparer, true);
     });
-    m_siteMap = new SiteMapPage(m_core);
-    connect(m_siteMap->requests(), &HistoryPage::browserWanted, this, &MainWindow::openBrowser);
-    auto *target = new QTabWidget;
-    target->setObjectName(u"target"_s);
-    target->setDocumentMode(true);
-    target->addTab(m_siteMap, tr("Site map"));
-    target->addTab(new ScopePage(m_core), tr("Scope"));
-    setTabPage(Target, target);
     // Whoever lets an AI in wants to know what it does.
     connect(m_core, &CoreClient::aiCalled, this, [this](const QString &tool, const QString &detail, const QString &problem) {
         QString line = u"%1  %2 %3"_s.arg(QTime::currentTime().toString(u"HH:mm:ss"_s), tool, detail.left(80));
@@ -301,12 +293,8 @@ void MainWindow::deleteLeftovers()
 
 void MainWindow::leaveProject(const std::function<void()> &then)
 {
-    if (m_core) {
-        m_repeater->saveAll();
-        m_intruder->saveAll();
-    }
-    if (!m_core)
-        return then();
+    m_repeater->saveAll();
+    m_intruder->saveAll();
     const QList<AttackInfo> attacks = m_core->attacks();
     const bool running = std::ranges::any_of(attacks, [](const AttackInfo &attack) {
         return attack.phase == AttackInfo::Running || attack.phase == AttackInfo::Paused;
@@ -377,10 +365,8 @@ void MainWindow::closeEvent(QCloseEvent *event)
         leaveProject([this] { m_leaving = true; });
     if (m_leaving) {
         // They have no parent, and would keep the program running.
-        if (m_core) {
-            m_intruder->closeWindows();
-            m_comparer->closeWindows();
-        }
+        m_intruder->closeWindows();
+        m_comparer->closeWindows();
         return event->accept();
     }
     event->ignore();
@@ -392,18 +378,6 @@ void MainWindow::closeEvent(QCloseEvent *event)
         };
 }
 
-void MainWindow::setProxyPage(ProxyTab tab, QWidget *page)
-{
-    const bool shown = m_proxyTabs->currentIndex() == tab;
-    const QString name = m_proxyTabs->tabText(tab);
-    QWidget *old = m_proxyTabs->widget(tab);
-    m_proxyTabs->removeTab(tab);
-    delete old;
-    m_proxyTabs->insertTab(tab, page, name);
-    if (shown)
-        m_proxyTabs->setCurrentIndex(tab);
-}
-
 // As in Burp one stays where one is, and sees that something is there.
 void MainWindow::markTab(Tab tab, bool isNew)
 {
@@ -412,17 +386,6 @@ void MainWindow::markTab(Tab tab, bool isNew)
     if (name.endsWith(mark))
         name.chop(mark.size());
     m_tabs->setTabText(tab, isNew && currentTab() != tab ? name + mark : name);
-}
-
-void MainWindow::setTabPage(Tab tab, QWidget *page)
-{
-    const int current = m_tabs->currentIndex();
-    const QString name = m_tabs->tabText(tab);
-    QWidget *old = m_tabs->widget(tab);
-    m_tabs->removeTab(tab);
-    delete old;
-    m_tabs->insertTab(tab, page, name);
-    m_tabs->setCurrentIndex(current);
 }
 
 void MainWindow::showProxyTab(ProxyTab tab)
@@ -457,24 +420,18 @@ QStringList MainWindow::tabTexts() const
 void MainWindow::makeProjectMenu()
 {
     QMenu *project = menuBar()->addMenu(tr("&Project"));
-    if (m_core) {
-        project->addAction(tr("&New project"), QKeySequence::New, this, &MainWindow::newProject);
-        project->addAction(tr("&Open project…"), QKeySequence::Open, this, &MainWindow::openProject);
-        m_recent = project->addMenu(tr("Open &recent"));
-        // Ctrl+S already looks for something in a message, as in Burp.
-        project->addAction(tr("&Save as…"), Qt::CTRL | Qt::SHIFT | Qt::Key_S, this, &MainWindow::saveAs);
-        project->addSeparator();
-    }
+    project->addAction(tr("&New project"), QKeySequence::New, this, &MainWindow::newProject);
+    project->addAction(tr("&Open project…"), QKeySequence::Open, this, &MainWindow::openProject);
+    m_recent = project->addMenu(tr("Open &recent"));
+    // Ctrl+S already looks for something in a message, as in Burp.
+    project->addAction(tr("&Save as…"), Qt::CTRL | Qt::SHIFT | Qt::Key_S, this, &MainWindow::saveAs);
+    project->addSeparator();
     project->addAction(tr("E&xit"), this, &QWidget::close);
 }
 
 void MainWindow::makeIntruderMenu()
 {
     QMenu *menu = menuBar()->addMenu(tr("&Intruder"));
-    if (!m_intruder) {
-        menu->addAction(tr("Not available yet"))->setEnabled(false);
-        return;
-    }
     menu->addAction(tr("&New attack"), this, [this] {
         showTab(Intruder);
         m_intruder->addEmpty();
@@ -509,10 +466,6 @@ void MainWindow::makeIntruderMenu()
 void MainWindow::makeRepeaterMenu()
 {
     QMenu *menu = menuBar()->addMenu(tr("&Repeater"));
-    if (!m_repeater) {
-        menu->addAction(tr("Not available yet"))->setEnabled(false);
-        return;
-    }
     const auto toggle = [&](const QString &name, bool SendOptions::*field) {
         QAction *action = menu->addAction(name);
         action->setCheckable(true);
@@ -564,19 +517,17 @@ void MainWindow::makeMenus()
         action->setChecked(theme == currentTheme());
         group->addAction(action);
     }
-    if (m_history) {
-        QMenu *layouts = view->addMenu(tr("&Message layout"));
-        auto *choices = new QActionGroup(layouts);
-        for (const auto &[layout, name] : {std::pair(HistoryPage::SideBySide, tr("&Side by side")), std::pair(HistoryPage::Stacked, tr("&Top and bottom")),
-                                           std::pair(HistoryPage::Tabs, tr("T&abs"))}) {
-            QAction *action = layouts->addAction(name, this, [this, layout] {
-                m_history->setMessageLayout(layout);
-                m_siteMap->requests()->setMessageLayout(layout);
-            });
-            action->setCheckable(true);
-            action->setChecked(layout == m_history->messageLayout());
-            choices->addAction(action);
-        }
+    QMenu *layouts = view->addMenu(tr("&Message layout"));
+    auto *choices = new QActionGroup(layouts);
+    for (const auto &[layout, name] : {std::pair(HistoryPage::SideBySide, tr("&Side by side")), std::pair(HistoryPage::Stacked, tr("&Top and bottom")),
+                                       std::pair(HistoryPage::Tabs, tr("T&abs"))}) {
+        QAction *action = layouts->addAction(name, this, [this, layout] {
+            m_history->setMessageLayout(layout);
+            m_siteMap->requests()->setMessageLayout(layout);
+        });
+        action->setCheckable(true);
+        action->setChecked(layout == m_history->messageLayout());
+        choices->addAction(action);
     }
     view->addSeparator();
     for (const auto &[tab, key] : {std::pair(Target, Qt::Key_T), std::pair(Proxy, Qt::Key_P), std::pair(Intruder, Qt::Key_I), std::pair(Repeater, Qt::Key_R),
