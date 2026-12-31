@@ -443,9 +443,7 @@ void MainWindow::makeIntruderMenu()
         remove->clear();
         for (const AttackInfo &attack : m_core->attacks()) {
             const QString text = tr("%1: %2 requests on %3, %4")
-                                     .arg(attack.name)
-                                     .arg(attack.sent)
-                                     .arg(attack.config[u"target"_s][u"host"_s].toString(),
+                                     .arg(attack.name, QString::number(attack.sent), attack.config[u"target"_s][u"host"_s].toString(),
                                           QLocale().toString(QDateTime::fromMSecsSinceEpoch(attack.startedMs), QLocale::ShortFormat));
             results->addAction(text, this, [this, id = attack.id] { m_intruder->showAttack(id); });
             remove->addAction(text, this, [this, id = attack.id, text] {

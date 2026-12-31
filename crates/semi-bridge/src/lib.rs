@@ -149,7 +149,7 @@ mod ffi {
     struct EventItem {
         kind: EventKind,
         table: TableItem,
-        /// Whether the site map is another one.
+        /// Whether the site map or the table of WebSockets is another one.
         remade: bool,
         /// How many rows, which row, which request, or which tab.
         number: u64,
@@ -1113,7 +1113,8 @@ fn event_item(event: Event) -> EventItem {
             item.table = table_item(table);
             item.number = count;
         }
-        Event::FramesChanged { count } => {
+        Event::FramesChanged { count, remade } => {
+            item.remade = remade;
             item.kind = EventKind::FramesChanged;
             item.number = count;
         }

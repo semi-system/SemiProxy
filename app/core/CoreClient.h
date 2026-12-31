@@ -134,7 +134,7 @@ public:
 
 signals:
     void viewChanged(qint64 count, RowTable table);
-    void framesChanged(qint64 count);
+    void framesChanged(qint64 count, bool remade); // `remade` if they are others than before
     void siteChanged(bool remade); // and not only larger
     void rowChanged(quint64 id);
     void listening(const QList<Listener> &listeners);

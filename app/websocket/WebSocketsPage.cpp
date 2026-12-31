@@ -81,7 +81,6 @@ WebSocketsPage::WebSocketsPage(CoreClient *core, QWidget *parent)
     });
     connect(core, &CoreClient::projectChanged, this, [this] {
         m_id = m_load = 0;
-        m_model->startAnew();
         m_message->clear();
     });
     showCount();
@@ -102,7 +101,6 @@ QString WebSocketsPage::countText() const
 void WebSocketsPage::applyFilter()
 {
     m_typing->stop();
-    m_model->startAnew();
     m_core->filterFrames(m_text->text(), m_inScope->isChecked());
 }
 

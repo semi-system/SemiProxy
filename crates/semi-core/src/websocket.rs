@@ -384,7 +384,8 @@ pub(crate) struct Keeper {
     pub shown: Arc<Mutex<Vec<u64>>>,
     pub project: u64,
     pub store: Arc<Store>,
-    pub changed: Box<dyn Fn(u64) + Send>,
+    /// Told how many there are now, and whether they are others than before, and not only more.
+    pub changed: Box<dyn Fn(u64, bool) + Send>,
 }
 
 impl Keeper {
@@ -435,7 +436,7 @@ impl Keeper {
                     shown.extend(found);
                     let count = shown.len() as u64;
                     drop(shown);
-                    (self.changed)(count);
+                    (self.changed)(count, fresh);
                 }
             }
         }

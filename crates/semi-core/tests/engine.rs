@@ -470,7 +470,7 @@ fn messages_of_websockets_are_shown() {
     });
     let mut client = TcpStream::connect(setup.listen(&[any()])[0].clone().unwrap()).unwrap();
     client.write_all(format!("GET http://{server}/chat HTTP/1.1\r\nUpgrade: websocket\r\n\r\n").as_bytes()).unwrap();
-    let wait = |wanted: u64| setup.wait(|event| matches!(event, Event::FramesChanged { count } if count == wanted).then_some(()));
+    let wait = |wanted: u64| setup.wait(|event| matches!(event, Event::FramesChanged { count, .. } if count == wanted).then_some(()));
     wait(3);
     let rows = setup.engine.frames_page(0, 10);
     assert_eq!(

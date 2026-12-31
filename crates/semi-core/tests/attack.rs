@@ -277,6 +277,7 @@ fn tabs_are_kept_in_the_project() {
     let two = setup.engine.intruder_add(Some("login"), &first).unwrap();
     let changed = config(81, "GET /§b§ HTTP/1.1\r\n\r\n", &["2"]);
     setup.engine.intruder_save(one, "renamed", &changed).unwrap();
+    setup.runtime.block_on(setup.engine.store().flush()); // Nobody waits for it otherwise.
     let tabs = setup.engine.intruder_tabs();
     assert_eq!(tabs.iter().map(|tab| tab.name.as_str()).collect::<Vec<_>>(), ["renamed", "login"]);
     assert_eq!(tabs[0].config, changed);

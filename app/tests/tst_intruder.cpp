@@ -265,6 +265,23 @@ private slots:
         QCOMPARE(page()->tabs().first()->payloads()->set(), set);
     }
 
+    void aListIsLoadedFromAFile()
+    {
+        QTemporaryDir folder;
+        const auto write = [&](const QString &name, const QByteArray &bytes) {
+            QFile file(folder.filePath(name));
+            return file.open(QFile::WriteOnly) && file.write(bytes) == bytes.size();
+        };
+        PayloadPanel panel;
+        QVERIFY(write(u"small"_s, "a\r\nb\n"));
+        QVERIFY(panel.loadItems(folder.filePath(u"small"_s)).isEmpty());
+        QCOMPARE(panel.set()[u"source"_s][u"items"_s].toArray(), QJsonArray({u"a"_s, u"b"_s}));
+        QVERIFY(panel.loadItems(folder.filePath(u"missing"_s)).contains(u"cannot be read"_s));
+        QVERIFY(write(u"large"_s, QByteArray(9 << 20, 'x')));
+        QVERIFY(panel.loadItems(folder.filePath(u"large"_s)).contains(u"too large"_s));
+        QCOMPARE(panel.set()[u"source"_s][u"items"_s].toArray().size(), 2);
+    }
+
     void largeNumbersAreCounted()
     {
         PayloadPanel panel;

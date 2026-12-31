@@ -19,6 +19,7 @@
 #include <QListWidget>
 #include <QLocale>
 #include <QMenu>
+#include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QRegularExpressionValidator>
@@ -34,6 +35,8 @@ using namespace Qt::StringLiterals;
 // Those of Burp, and the space, which would end the target of a request.
 static const QString SIGNS = u" ./\\=<>?+&*;:\"{}|^`#"_s;
 static const int BUTTONS = 98; // The same width in both columns.
+// Everything in the list is text in a window, and saved with the tab.
+static const qint64 LARGEST_LIST = 8 << 20;
 static const QStringList KINDS{u"list"_s, u"file"_s, u"numbers"_s, u"brute"_s, u"null"_s};
 static QSpinBox *number(int from, int to, int value)
 {
@@ -127,9 +130,11 @@ void PayloadPanel::makeSources()
     };
     button(tr("Paste"), u"paste"_s, [this] { addItems(QGuiApplication::clipboard()->text()); });
     button(tr("Load…"), u"load"_s, [this] {
-        QFile file(QFileDialog::getOpenFileName(this, tr("Add payloads")));
-        if (!file.fileName().isEmpty() && file.open(QIODevice::ReadOnly))
-            addItems(QString::fromUtf8(file.readAll()));
+        const QString path = QFileDialog::getOpenFileName(this, tr("Add payloads"));
+        if (path.isEmpty())
+            return;
+        if (const QString problem = loadItems(path); !problem.isEmpty())
+            QMessageBox::warning(this, tr("Add payloads"), problem);
     });
     button(tr("Remove"), u"remove"_s, [this] { removeItems(); });
     button(tr("Clear"), u"clearItems"_s, [this] { replaceItems({}); });
@@ -230,6 +235,17 @@ void PayloadPanel::replaceItems(const QString &text)
     QTextCursor cursor(m_items->document());
     cursor.select(QTextCursor::Document);
     cursor.insertText(text);
+}
+
+QString PayloadPanel::loadItems(const QString &path)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return tr("%1 cannot be read: %2").arg(path, file.errorString());
+    if (file.size() > LARGEST_LIST)
+        return tr("%1 is too large to be edited here. Choose the kind \"File, line by line\" for it, which takes files of any size.").arg(path);
+    addItems(QString::fromUtf8(file.readAll()));
+    return {};
 }
 
 void PayloadPanel::addItems(QString text)

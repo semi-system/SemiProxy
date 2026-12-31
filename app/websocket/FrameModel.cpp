@@ -93,16 +93,10 @@ QVariant FrameModel::headerData(int section, Qt::Orientation orientation, int ro
     return names.value(section);
 }
 
-void FrameModel::startAnew()
-{
-    m_anew = true;
-}
-
-void FrameModel::update(qint64 count)
+void FrameModel::update(qint64 count, bool remade)
 {
     const int now = int(std::min<qint64>(count, std::numeric_limits<int>::max()));
-    if (m_anew || now < m_count) {
-        m_anew = false;
+    if (remade) {
         beginResetModel();
         m_pages.clear();
         m_count = now;

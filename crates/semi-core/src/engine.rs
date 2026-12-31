@@ -70,6 +70,7 @@ pub enum Event {
     /// Messages of WebSockets were added to the table, or there are others in it.
     FramesChanged {
         count: u64,
+        remade: bool,
     },
     /// Other messages wait in Intercept than before.
     HeldChanged,
@@ -240,7 +241,7 @@ impl Engine {
             threads.push(std::thread::Builder::new().name("view".into()).spawn(move || viewer.run(&queue)));
         }
         let told = shared.events.clone();
-        let changed = Box::new(move |count| told.push(Event::FramesChanged { count }));
+        let changed = Box::new(move |count, remade| told.push(Event::FramesChanged { count, remade }));
         let keeper = websocket::Keeper { shown: shared.frames.clone(), project: 0, store: store.clone(), changed };
         threads.push(std::thread::Builder::new().name("websockets".into()).spawn(move || keeper.run(&frames_queue)));
         let changed = Box::new(move |remade| events.push(Event::SiteChanged { remade }));

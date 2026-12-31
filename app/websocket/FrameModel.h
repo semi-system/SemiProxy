@@ -23,13 +23,11 @@ public:
     QVariant headerData(int section, Qt::Orientation orientation, int role = Qt::DisplayRole) const override;
 
     WsRow row(int row) const;
-    void startAnew(); // with other rows than before
 
 private:
-    void update(qint64 count);
+    void update(qint64 count, bool remade);
 
     CoreClient *m_core;
     int m_count = 0;
-    bool m_anew = true;
     mutable QCache<int, QList<WsRow>> m_pages;
 };

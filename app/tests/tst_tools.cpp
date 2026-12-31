@@ -381,6 +381,27 @@ private slots:
         QTRY_COMPARE(page->countText(), u"0"_s);
     }
 
+    void messagesOfWebSocketsFollowTheScope()
+    {
+        m_window->showProxyTab(MainWindow::WebSocketsHistory);
+        auto *page = m_window->findChild<WebSocketsPage *>();
+        m_origin->answer = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\n\x82\x03one";
+        const auto one = visit("/one");
+        QTRY_COMPARE(page->countText(), u"1"_s);
+        const auto two = visit("/two");
+        QTRY_COMPARE(page->countText(), u"2"_s);
+        const QString origin = u"http://127.0.0.1:%1"_s.arg(m_origin->serverPort());
+        const QAbstractItemModel *model = page->findChild<QTableView *>()->model();
+        m_core->setScope({{true, true, origin + u"/one"_s, false}});
+        button(page, u"inScope"_s)->click();
+        QTRY_COMPARE(page->countText(), u"1"_s);
+        QTRY_VERIFY(model->index(0, 1).data().toString().endsWith(u"/one"_s));
+        // As many as before, but another one.
+        m_core->setScope({{true, true, origin + u"/two"_s, false}});
+        QTRY_VERIFY(model->index(0, 1).data().toString().endsWith(u"/two"_s));
+        QCOMPARE(page->countText(), u"1"_s);
+    }
+
     // Site map
 
     void theSiteMapGrows()

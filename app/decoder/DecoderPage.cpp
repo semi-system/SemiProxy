@@ -115,23 +115,27 @@ DecoderBlock::DecoderBlock(const std::optional<DecoderStep> &step, QWidget *pare
     recolor();
     connect(themeNotifier(), &ThemeNotifier::changed, this, recolor);
     connect(guess, &QPushButton::clicked, this, &DecoderBlock::guessWanted);
-    const auto showLength = [this] { m_length->setText(tr("%Ln bytes", nullptr, int(m_editor->bytes().size()))); };
-    connect(m_editor, &MessageEditor::edited, this, [this, showLength] {
-        showLength();
+    connect(m_editor, &MessageEditor::edited, this, [this] {
+        showLength(m_editor->bytes().size());
         emit edited();
     });
     connect(m_asHex, &QPushButton::toggled, this, [this](bool on) {
         m_hex->setBytes(bytes());
         m_stack->setCurrentIndex(on ? 1 : 0);
     });
-    showLength();
+    showLength(0);
+}
+
+void DecoderBlock::showLength(qsizetype size)
+{
+    m_length->setText(QLocale().toString(size) + u' ' + (size == 1 ? tr("byte") : tr("bytes")));
 }
 
 void DecoderBlock::setBytes(const QByteArray &bytes, const QString &problem)
 {
     m_editor->setBytes(bytes, true);
     m_hex->setBytes(bytes, true);
-    m_length->setText(QLocale().toString(bytes.size()) + u' ' + (bytes.size() == 1 ? tr("byte") : tr("bytes")));
+    showLength(bytes.size());
     m_problem->setText(problem);
 }
 

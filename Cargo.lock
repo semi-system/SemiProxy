@@ -691,7 +691,7 @@ dependencies = [
 
 [[package]]
 name = "semi-bridge"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "cxx",
  "semi-core",
@@ -700,7 +700,7 @@ dependencies = [
 
 [[package]]
 name = "semi-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64",
  "bytes",
@@ -723,7 +723,7 @@ dependencies = [
 
 [[package]]
 name = "semi-http"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "brotli",
  "flate2",
@@ -734,7 +734,7 @@ dependencies = [
 
 [[package]]
 name = "semi-mcp"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aho-corasick",
  "openssl",
@@ -749,7 +749,7 @@ dependencies = [
 
 [[package]]
 name = "semi-testserver"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytes",
  "h2",

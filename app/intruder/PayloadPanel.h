@@ -28,6 +28,7 @@ public:
     void addHead(const QString &name, QWidget *widget); // above everything else
     void setRequestCount(const QString &text);
     QString payloadCountText() const;
+    QString loadItems(const QString &path); // adds what is in the file, or tells why not
 
 signals:
     void changed();

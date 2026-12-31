@@ -47,6 +47,8 @@ signals:
     void guessWanted();
 
 private:
+    void showLength(qsizetype size);
+
     std::optional<DecoderStep> m_step;
     MessageEditor *m_editor;
     HexView *m_hex;

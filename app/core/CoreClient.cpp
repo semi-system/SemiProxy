@@ -135,7 +135,7 @@ void CoreClient::fetch()
             emit viewChanged(qint64(item.number), RowTable(item.table));
             break;
         case semi::EventKind::FramesChanged:
-            emit framesChanged(qint64(item.number));
+            emit framesChanged(qint64(item.number), item.remade);
             break;
         case semi::EventKind::SiteChanged:
             emit siteChanged(item.remade);
@@ -192,7 +192,7 @@ void CoreClient::fetch()
                 emit viewChanged(0, RowTable::History);
                 emit viewChanged(0, RowTable::SiteMap);
                 emit projectChanged();
-                emit framesChanged(0);
+                emit framesChanged(0, true);
                 emit scopeChanged();
             }
             emit projectOpened(item.number, text(item.text), item.temporary);
