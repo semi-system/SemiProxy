@@ -255,7 +255,7 @@ private slots:
         tab->payloads()->show(set);
         emit tab->payloads()->changed();
         page()->saveAll();
-        const QString path = m_folder->filePath(u"rules.semi"_s);
+        const QString path = m_folder->filePath(u"rules.spx"_s);
         m_core->saveAs(path);
         QTRY_VERIFY(!m_core->isTemporary());
         m_core->newProject();
@@ -347,7 +347,7 @@ private slots:
         page()->rename(0, u"ids"_s);
         const QJsonObject before = tab->config();
         page()->saveAll();
-        const QString path = m_folder->filePath(u"one.semi"_s);
+        const QString path = m_folder->filePath(u"one.spx"_s);
         m_core->saveAs(path);
         QTRY_VERIFY(!m_core->isTemporary());
         m_core->newProject();

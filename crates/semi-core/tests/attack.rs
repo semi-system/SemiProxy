@@ -229,7 +229,7 @@ fn stopping_does_not_wait_for_slow_servers() {
 fn results_stay_in_the_project() {
     let setup = setup();
     let server = setup.server(routes());
-    let path = setup.folder.path().join("one.semi");
+    let path = setup.folder.path().join("one.spx");
     let wait = |request| {
         let begun = Instant::now();
         while !setup.engine.poll().iter().any(|event| matches!(event, Event::ProjectOpened { request: number, .. } if *number == request)) {

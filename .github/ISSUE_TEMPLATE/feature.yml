@@ -1,0 +1,15 @@
+name: An idea
+description: Tell what you wanted to do, and what stood in the way.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What did you want to do, and what stood in the way?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: How could it be solved?
+      description: If other tools have it, tell which, and how it works there.

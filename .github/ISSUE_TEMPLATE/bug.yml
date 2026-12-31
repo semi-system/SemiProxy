@@ -1,0 +1,40 @@
+name: Something does not work
+description: Tell what happened.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Everybody can read this.** Leave out cookies, tokens and the names of sites that you test for others, and never attach a project file.
+
+        Security problems are [reported privately](https://github.com/semi-system/SemiProxy/security/advisories/new).
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can it be reproduced?
+      description: If it is about a request, the smallest one that shows it.
+      placeholder: |
+        1.
+        2.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: In the menu Help
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System
+      placeholder: Windows 11 24H2, or Ubuntu 26.04 with GNOME on Wayland
+    validations:
+      required: true

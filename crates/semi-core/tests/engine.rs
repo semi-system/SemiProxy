@@ -287,7 +287,7 @@ fn projects_come_and_go() {
     let setup = setup();
     let proxy = setup.listen(&[any()])[0].clone().unwrap();
     setup.fill(20);
-    let path = setup.folder.path().join("one.semi");
+    let path = setup.folder.path().join("one.spx");
     assert_eq!(opened(&setup, setup.engine.save_as(&path)), Ok((path.clone(), false)));
     setup.fill(1);
     let (_, temporary) = opened(&setup, setup.engine.new_project()).unwrap();
@@ -301,7 +301,7 @@ fn projects_come_and_go() {
 
     assert_eq!(opened(&setup, setup.engine.open_project(&path)), Ok((path.clone(), false)));
     setup.wait_for_count(21);
-    let missing = opened(&setup, setup.engine.open_project(Path::new("/missing.semi")));
+    let missing = opened(&setup, setup.engine.open_project(Path::new("/missing.spx")));
     assert!(missing.is_err());
     assert_eq!(setup.engine.page(Table::History, 0, 100).len(), 21);
 }
@@ -309,7 +309,7 @@ fn projects_come_and_go() {
 #[test]
 fn stopping_saves_everything() {
     let setup = setup();
-    let path = setup.folder.path().join("one.semi");
+    let path = setup.folder.path().join("one.spx");
     opened(&setup, setup.engine.save_as(&path)).unwrap();
     let proxy = setup.listen(&[any()])[0].clone().unwrap();
     // A request that nobody answers.
@@ -329,12 +329,12 @@ fn stopping_saves_everything() {
 fn what_a_crash_has_left_is_offered() {
     let setup = setup();
     assert!(setup.engine.leftovers().is_empty());
-    let left = left_behind(&setup, "temporary-1-1.semi");
+    let left = left_behind(&setup, "temporary-1-1.spx");
     assert_eq!(setup.engine.leftovers(), std::slice::from_ref(&left));
     assert_eq!(opened(&setup, setup.engine.recover(&left)), Ok((left, true)));
     setup.wait_for_count(5);
     // Who does not want it back does not see it again.
-    let other = left_behind(&setup, "temporary-2-1.semi");
+    let other = left_behind(&setup, "temporary-2-1.spx");
     assert_eq!(setup.engine.leftovers(), std::slice::from_ref(&other));
     setup.engine.discard_leftovers();
     assert!(setup.engine.leftovers().is_empty() && !other.exists());
@@ -383,7 +383,7 @@ fn listening_again_at_the_same_place_ends_nothing() {
 #[test]
 fn opening_the_project_that_is_open_changes_nothing() {
     let setup = setup();
-    let path = setup.folder.path().join("one.semi");
+    let path = setup.folder.path().join("one.spx");
     opened(&setup, setup.engine.save_as(&path)).unwrap();
     setup.fill(3);
     setup.wait_for_count(3);
@@ -420,7 +420,7 @@ fn the_scope_belongs_to_the_project() {
     setup.wait_for_count(2);
     setup.fill(20);
     setup.wait_for_count(4);
-    let path = setup.folder.path().join("one.semi");
+    let path = setup.folder.path().join("one.spx");
     opened(&setup, setup.engine.save_as(&path)).unwrap();
     opened(&setup, setup.engine.new_project()).unwrap();
     assert_eq!(setup.engine.scope(), Scope::default());
@@ -516,7 +516,7 @@ fn replace_rules_belong_to_the_project() {
     };
     let rules = Rules { rules: vec![rule], in_scope_only: true };
     setup.engine.set_replace_rules(rules.clone());
-    let path = setup.folder.path().join("one.semi");
+    let path = setup.folder.path().join("one.spx");
     opened(&setup, setup.engine.save_as(&path)).unwrap();
     opened(&setup, setup.engine.new_project()).unwrap();
     assert_eq!(setup.engine.replace_rules(), Rules::default());
@@ -586,7 +586,7 @@ fn the_repeater_sends_and_remembers() {
     assert_eq!(answer.pretty, b"{\n  \"a\": 1\n}");
 
     engine.repeater_save(tab, "login", &target, b"draft").unwrap();
-    let path = setup.folder.path().join("one.semi");
+    let path = setup.folder.path().join("one.spx");
     opened(&setup, engine.save_as(&path)).unwrap();
     opened(&setup, engine.new_project()).unwrap();
     assert!(engine.repeater_tabs().is_empty());
@@ -657,7 +657,7 @@ fn a_row_can_go_to_the_repeater() {
 fn what_was_typed_for_one_project_does_not_go_into_the_next_one() {
     let setup = setup();
     let target = Target { host: "a.test".into(), port: 443, tls: true, sni: None };
-    let (first, second) = (setup.folder.path().join("one.semi"), setup.folder.path().join("two.semi"));
+    let (first, second) = (setup.folder.path().join("one.spx"), setup.folder.path().join("two.spx"));
     let tab = setup.engine.repeater_add(None, &target, b"GET /precious HTTP/1.1\r\n\r\n").unwrap();
     opened(&setup, setup.engine.save_as(&second)).unwrap();
     opened(&setup, setup.engine.new_project()).unwrap();
@@ -683,7 +683,7 @@ fn what_was_typed_for_one_project_does_not_go_into_the_next_one() {
 #[test]
 fn a_file_with_a_strange_number_can_be_opened() {
     let setup = setup();
-    let path = setup.folder.path().join("strange.semi");
+    let path = setup.folder.path().join("strange.spx");
     let store = Store::create_temp(&setup.folder.path().join("other")).unwrap();
     store
         .write(|database| {
