@@ -302,7 +302,14 @@ private slots:
         SettingsDialog dialog(m_core.get(), settings);
         QVERIFY(!dialog.settings().ai.on && dialog.settings().ai.token.isEmpty());
         dialog.findChild<QCheckBox *>(u"ai"_s)->setChecked(true);
-        dialog.findChild<QPushButton *>(u"aiCopy"_s)->menu()->actions().first()->trigger();
+        const auto *where = dialog.findChild<QLabel *>(u"aiWhere"_s);
+        const QList<QAction *> kinds = dialog.findChild<QPushButton *>(u"aiCopy"_s)->menu()->actions();
+        QVERIFY(where->text().isEmpty());
+        // VS Code says nothing about a file with this in another place.
+        kinds[1]->trigger();
+        QVERIFY(where->text().contains(u".mcp.json"_s) && where->text().contains(u"not in .vscode"_s));
+        kinds[0]->trigger();
+        QVERIFY(where->text().contains(u"terminal"_s));
         settings = dialog.settings();
         QVERIFY(settings.ai.on && settings.ai.token.size() >= 32 && !settings.ai.send && settings.ai.hideSecrets);
         QVERIFY(QApplication::clipboard()->text().contains(settings.ai.token));

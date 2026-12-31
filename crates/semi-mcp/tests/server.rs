@@ -210,10 +210,11 @@ fn the_history_is_read_without_its_secrets() {
     let third = setup.add("cdn.test", "/image", "GET /image HTTP/1.1\r\n\r\n", "HTTP/1.1 200 OK\r\n\r\n\0\0\0\u{1}\0");
 
     let found = setup.call("search_history", json!({ "limit": 2 })).unwrap();
-    assert_eq!((&found["found"], &found["requests"][0]["id"], &found["next_before_id"]), (&json!(3), &json!(third), &json!(second)));
+    let number = |id: &Value| id.as_str().unwrap().split('@').next().unwrap().parse::<u64>().unwrap();
+    assert_eq!((&found["found"], number(&found["requests"][0]["id"]), number(&found["next_before_id"])), (&json!(3), third, second));
     assert!(!found.to_string().contains("in-the-address"));
-    let rest = setup.call("search_history", json!({ "before_id": second })).unwrap();
-    assert_eq!((rest["requests"].as_array().unwrap().len(), &rest["requests"][0]["id"]), (1, &json!(first)));
+    let rest = setup.call("search_history", json!({ "before_id": found["next_before_id"] })).unwrap();
+    assert_eq!((rest["requests"].as_array().unwrap().len(), number(&rest["requests"][0]["id"])), (1, first));
     let missing = setup.call("search_history", json!({ "statuses": ["4xx"], "under": "https://cdn.test" })).unwrap();
     assert_eq!(missing["found"], json!(1));
     assert!(setup.call("search_history", json!({ "text": "(", "regex": true })).unwrap_err().contains("regular expression is wrong"));
@@ -500,11 +501,16 @@ fn long_answers_are_read_without_sending_again() {
     assert_eq!(server.received().len(), 1);
 }
 
+/// Whoever asks, and however often: several can be connected, and they do not know of each other.
 #[test]
-fn another_project_is_told() {
-    let setup = Setup::new(false, true);
-    let id = setup.add("old.test", "/", LOGIN, WELCOME);
-    assert!(setup.call("get_exchange", json!({ "id": id })).is_ok());
+fn an_id_only_means_something_in_its_project() {
+    let setup = Setup::new(true, true);
+    setup.add("old.test", "/", LOGIN, WELCOME);
+    let newest = || setup.call("search_history", json!({})).unwrap()["requests"][0]["id"].clone();
+    let old = newest();
+    // With the number that the user sees.
+    assert!(old.as_str().unwrap().starts_with("1@"), "{old}");
+    assert_eq!(setup.call("get_exchange", json!({ "id": old })).unwrap()["id"], old);
     let wanted = setup.engine().new_project();
     let begun = Instant::now();
     while !setup.engine().poll().iter().any(|event| matches!(event, Event::ProjectOpened { request, .. } if *request == wanted)) {
@@ -512,12 +518,27 @@ fn another_project_is_told() {
         std::thread::sleep(Duration::from_millis(5));
     }
     setup.add("new.test", "/", LOGIN, WELCOME);
-    // Several may ask at once, and all of them mean the old one.
-    for _ in 0..2 {
-        assert!(setup.call("get_exchange", json!({ "id": id })).unwrap_err().contains("Another project is open now"));
-    }
+    let new = newest();
+    assert_ne!(old, new);
     setup.call("get_scope", json!({})).unwrap();
-    assert_eq!(setup.call("get_exchange", json!({ "id": id })).unwrap()["url"], json!("https://new.test/"));
+    for (tool, arguments) in [
+        ("get_exchange", json!({ "id": old })),
+        ("get_exchange", json!({ "id": old })),
+        ("compare", json!({ "first_id": new, "second_id": old })),
+        ("search_history", json!({ "before_id": old })),
+        ("websocket_messages", json!({ "exchange_id": old })),
+        ("attack_results", json!({ "attack_id": old })),
+        ("stop_attack", json!({ "attack_id": old })),
+        ("get_sent", json!({ "entry_id": old })),
+    ] {
+        assert!(setup.call(tool, arguments).unwrap_err().contains("another project"), "{tool}");
+    }
+    assert_eq!(setup.call("get_exchange", json!({ "id": new })).unwrap()["url"], json!("https://new.test/"));
+    // The user speaks of the numbers in the window.
+    for said in [json!(1), json!("1")] {
+        assert_eq!(setup.call("get_exchange", json!({ "id": said })).unwrap()["id"], new);
+    }
+    assert!(setup.call("get_exchange", json!({ "id": "first" })).unwrap_err().contains("is not an id"));
 }
 
 #[test]
@@ -619,7 +640,7 @@ fn only_its_own_attacks_can_be_stopped() {
     let own = setup.call("start_attack", own).unwrap()["attack_id"].clone();
     setup.call("stop_attack", json!({ "attack_id": own })).unwrap();
     let begun = Instant::now();
-    while setup.engine().attack(own.as_u64().unwrap()).unwrap().phase != Phase::Stopped {
+    while setup.engine().attack(own.as_str().unwrap().split('@').next().unwrap().parse().unwrap()).unwrap().phase != Phase::Stopped {
         assert!(begun.elapsed() < Duration::from_secs(5));
         std::thread::sleep(Duration::from_millis(10));
     }

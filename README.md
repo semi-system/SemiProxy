@@ -49,6 +49,8 @@ Turn it on in **Settings, AI access**, and use **Copy setup for** there. For Cla
 claude mcp add --transport http semiproxy http://127.0.0.1:8765/mcp --header "Authorization: Bearer <token>"
 ```
 
+For VS Code save the copied text as `.mcp.json` in the folder that you open (in `.vscode/mcp.json` it is ignored), and for Cursor as `.cursor/mcp.json`. The token is in it, so do not commit it.
+
 Programs that start a command instead can use `semiproxy --mcp`; SemiProxy itself has to be running. Both speak the [Model Context Protocol](https://modelcontextprotocol.io).
 
 - It is off until you turn it on, only listens on this computer, and needs the token. Websites cannot reach it.

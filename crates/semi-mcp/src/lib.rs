@@ -10,7 +10,7 @@ mod tools;
 use std::io;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use semi_core::engine::Engine;
@@ -85,7 +85,7 @@ impl Server {
             secrets: Secrets::new(),
             stop: stopped.clone(),
             cancel: cancel.clone(),
-            project: Mutex::default(),
+            key: random(),
         });
         let task = handle.spawn(accept(listener, port, token.into(), Arc::new(Protocol { tools }), stopped));
         Ok(Server { port, file, stop, cancel, task: Some(task), handle })
