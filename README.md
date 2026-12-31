@@ -67,6 +67,10 @@ SemiProxy makes a certificate authority of its own when it starts for the first 
 
 **Open browser** needs nothing else. For another browser or a phone, export the certificate in the settings and trust it there. To undo that, remove "SemiProxy CA" from the certificates you trust. Whoever has `ca.pem` could read the traffic of everything that trusts it, so never give it away.
 
+## Taking part
+
+[Contributing](CONTRIBUTING.md), [code of conduct](CODE_OF_CONDUCT.md), and how to [report a security problem](SECURITY.md) in private.
+
 ## Licence
 
 [Apache License 2.0](LICENSE). SemiProxy comes with Qt (LGPL 3), Scintilla, OpenSSL, the fonts Inter and JetBrains Mono and libraries in Rust, each under its own licence. The folder `licenses` of every package has all of them.
