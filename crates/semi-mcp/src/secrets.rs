@@ -349,7 +349,7 @@ mod tests {
             assert_eq!(secrets.reveal("a.test", &hidden, &|_| false).unwrap().0, text);
         }
         assert!(!secrets.hide("a.test", r#"{"private_key":"abcd1234","accessKey":"efgh5678"}"#).contains("1234"));
-        for plain in ["task-force-of-the-whole-company", "-----BEGIN PUBLIC KEY-----\nMIIB", r#"{"public_key":"abcd1234"}"#] {
+        for plain in ["task-force-of-the-whole-company", "-----BEGIN PUBLIC KEY-----\nMIIB", r#"{"public_key":"wxyz9876"}"#] {
             assert_eq!(secrets.hide("b.test", plain), plain);
         }
     }
