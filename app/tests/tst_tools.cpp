@@ -262,7 +262,7 @@ private slots:
         two->requestPane()->editor()->send(SCI_SELECTALL);
         two->requestPane()->editor()->replaceSelection("GET /draft HTTP/1.1\r\n\r\n");
         repeater()->close(0);
-        const QString path = m_folder->filePath(u"one.semi"_s);
+        const QString path = m_folder->filePath(u"one.spx"_s);
         repeater()->saveAll();
         m_core->saveAs(path);
         QTRY_VERIFY(!m_core->isTemporary());

@@ -19,6 +19,10 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
 
 const APPLICATION_ID: u32 = 0x536d_5078;
+/// What a project begins with. Before that they were files of SQLite, which can still be opened.
+const FORMAT: &[u8; 16] = b"SemiProxy spx 1\0";
+/// Keeps other programs out, and nobody who wants to get in: it is the same for all, and everybody can read it here.
+const KEY: &[u8; 32] = b"SemiProxy project, not a secret.";
 const VERSION: u32 = MIGRATIONS.len() as u32;
 pub const DEFAULT_BODY_LIMIT: u64 = 100 << 20;
 /// How much may wait to be written, in KiB. The proxy slows down then, and does not fill the memory.
@@ -205,6 +209,9 @@ impl From<std::io::Error> for StoreError {
 
 impl From<rusqlite::Error> for StoreError {
     fn from(error: rusqlite::Error) -> StoreError {
+        if error.sqlite_error_code() == Some(rusqlite::ErrorCode::NotADatabase) {
+            return StoreError::NotAProject;
+        }
         StoreError::Io(error.to_string())
     }
 }
@@ -277,7 +284,7 @@ impl Store {
     pub fn create_temp(folder: &Path) -> Result<Store, StoreError> {
         create_private_folder(folder)?;
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_nanos());
-        let path = folder.join(format!("temporary-{now}-{}.semi", std::process::id()));
+        let path = folder.join(format!("temporary-{now}-{}.spx", std::process::id()));
         let lock = Lock::take(&path)?;
         let connection = connect(&path, true)?;
         connection.pragma_update(None, "application_id", APPLICATION_ID)?;
@@ -348,7 +355,8 @@ impl Store {
             .map(|entry| entry.path())
             .filter(|path| {
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
-                name.starts_with("temporary-") && name.ends_with(".semi") && check_header(path).is_ok() && Lock::take(path).is_ok()
+                let ours = name.ends_with(".spx") || name.ends_with(".semi");
+                name.starts_with("temporary-") && ours && check_header(path).is_ok() && Lock::take(path).is_ok()
             })
             .collect();
         found.sort();
@@ -614,20 +622,40 @@ fn check_header(path: &Path) -> Result<(), StoreError> {
     if let Err(error) = file.read_exact(&mut header) {
         return Err(if error.kind() == std::io::ErrorKind::UnexpectedEof { StoreError::NotAProject } else { error.into() });
     }
-    let number = |at: usize| u32::from_be_bytes([header[at], header[at + 1], header[at + 2], header[at + 3]]);
-    if !header.starts_with(b"SQLite format 3\0") || number(68) != APPLICATION_ID {
-        return Err(StoreError::NotAProject);
+    let older = header.starts_with(b"SQLite format 3\0") && header[68..] == APPLICATION_ID.to_be_bytes();
+    if older || header.starts_with(FORMAT) { Ok(()) } else { Err(StoreError::NotAProject) }
+}
+
+fn key() -> String {
+    let hex = |bytes: &[u8]| bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    // With what stands in front of it in the file, nothing has to be computed for every connection.
+    format!("x'{}{}'", hex(KEY), hex(FORMAT))
+}
+
+/// Has to come before everything else on a connection to a project in the format of its own.
+pub fn unlock(connection: &Connection) -> rusqlite::Result<()> {
+    connection.pragma_update(None, "key", key())
+}
+
+fn open(path: &Path, flags: OpenFlags) -> Result<Connection, StoreError> {
+    let mut start = [0; 16];
+    let older = File::open(path)?.read_exact(&mut start).is_ok() && &start == b"SQLite format 3\0";
+    let connection = Connection::open_with_flags(path, flags | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+    if !older {
+        unlock(&connection)?;
     }
-    let version = number(60);
-    if version > VERSION { Err(StoreError::NewerVersion(version)) } else { Ok(()) }
+    Ok(connection)
 }
 
 fn connect(path: &Path, create: bool) -> Result<Connection, StoreError> {
-    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     if create {
         create_private(path)?;
     }
-    let connection = Connection::open_with_flags(path, flags)?;
+    let connection = open(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    let version: u32 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    if version > VERSION {
+        return Err(StoreError::NewerVersion(version));
+    }
     if create {
         // Otherwise a file never gets smaller. It has to be said before there is anything in it.
         connection.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
@@ -639,7 +667,7 @@ fn connect(path: &Path, create: bool) -> Result<Connection, StoreError> {
 }
 
 pub(crate) fn connect_reader(path: &Path) -> Result<Connection, StoreError> {
-    let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+    let connection = open(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     connection.busy_timeout(std::time::Duration::from_secs(5))?;
     Ok(connection)
 }
@@ -656,7 +684,7 @@ fn upgrade(connection: &Connection) -> Result<(), StoreError> {
         let _ = connection.execute_batch("ROLLBACK");
     }
     result?;
-    // Into the file itself, where `check_header` looks.
+    // Into the file itself, where `check_header` looks if it is an older one.
     connection.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
     Ok(())
 }
@@ -1006,9 +1034,14 @@ impl Writer {
 
     fn copy_to(&self, unfinished: &Path, path: &Path) -> Result<(), StoreError> {
         let name = unfinished.to_str().ok_or_else(|| StoreError::Io("The name of the file is not valid Unicode".into()))?;
-        // It takes a file that is there if it is empty.
         create_private(unfinished)?;
-        self.connection.execute("VACUUM INTO ?1", [name])?;
+        self.connection.execute("ATTACH ?1 AS copy KEY ?2", [name, &key()])?;
+        let copied = self.connection.execute_batch(&format!(
+            "PRAGMA copy.auto_vacuum = INCREMENTAL; SELECT sqlcipher_export('copy');
+             PRAGMA copy.application_id = {APPLICATION_ID}; PRAGMA copy.user_version = {VERSION};"
+        ));
+        self.connection.execute_batch("DETACH copy")?;
+        copied?;
         File::options().write(true).open(unfinished)?.sync_all()?;
         remove_beside(path);
         // It takes the place of the old one at once, which stays if that fails.

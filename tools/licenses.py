@@ -29,6 +29,8 @@ The runtime of Microsoft Visual C++, only on Windows
     Under the terms of Visual Studio, which allow to pass it on with a program.
 SQLite, https://www.sqlite.org
     In the public domain.
+SQLCipher, https://www.zetetic.net/sqlcipher
+    Under a BSD license, see SQLCipher.txt.
 Inter and JetBrains Mono
     Under the SIL Open Font License 1.1, see OFL-Inter.txt and OFL-JetBrainsMono.txt.
 
@@ -50,8 +52,8 @@ def crates(target):
             continue
         found.add(identifier)
         for dependency in nodes[identifier]["deps"]:
-            # The source of OpenSSL is only there to be built, but ends up inside.
-            if any(kind["kind"] is None for kind in dependency["dep_kinds"]) or dependency["name"] == "openssl_src":
+            # The sources of OpenSSL and SQLCipher are only there to be built, but end up inside.
+            if any(kind["kind"] is None for kind in dependency["dep_kinds"]) or dependency["name"] in ("openssl_src", "sqlcipher_src"):
                 waiting.append(dependency["pkg"])
     return sorted((packages[identifier] for identifier in found if packages[identifier]["source"]), key=lambda package: package["name"])
 
@@ -78,6 +80,8 @@ def main():
         title = f"{package['name']} {package['version']}, {package['license'] or 'see below'}, {package['repository'] or ''}"
         if package["name"] == "openssl-src":
             shutil.copy2(folder / "openssl/LICENSE.txt", output / "OpenSSL.txt")
+        if package["name"] == "sqlcipher-src":
+            shutil.copy2(folder / "sqlcipher/LICENSE-sqlcipher", output / "SQLCipher.txt")
         if not texts:
             # Some leave it to another package from the same place.
             texts = by_place.get(package["repository"], [])

@@ -87,13 +87,14 @@ QFileDialog *MainWindow::makeFileDialog(bool save)
 {
     const QString folder = m_settings.recentProjects.isEmpty() ? QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation)
                                                                : QFileInfo(m_settings.recentProjects.first()).path();
-    auto *dialog = new QFileDialog(this, save ? tr("Save project as") : tr("Open project"), folder, tr("SemiProxy project (*.semi)"));
+    auto *dialog = new QFileDialog(this, save ? tr("Save project as") : tr("Open project"), folder,
+                                   save ? tr("SemiProxy project (*.spx)") : tr("SemiProxy project (*.spx *.semi)")); // before 0.3 it was .semi
     dialog->setAcceptMode(save ? QFileDialog::AcceptSave : QFileDialog::AcceptOpen);
     dialog->setFileMode(save ? QFileDialog::AnyFile : QFileDialog::ExistingFile);
     // It has to know the whole name: otherwise it could not ask before a file is replaced.
-    dialog->setDefaultSuffix(u"semi"_s);
+    dialog->setDefaultSuffix(u"spx"_s);
     if (save)
-        dialog->selectFile(u"project.semi"_s);
+        dialog->selectFile(u"project.spx"_s);
     return dialog;
 }
 

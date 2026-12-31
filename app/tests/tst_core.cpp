@@ -69,7 +69,7 @@ private slots:
         m_core->addSamples(20);
         QTRY_COMPARE(m_core->count(), 20);
         QVERIFY(m_core->isTemporary());
-        const QString path = m_folder->filePath(u"Dự án.semi"_s);
+        const QString path = m_folder->filePath(u"Dự án.spx"_s);
         QSignalSpy opened(m_core.get(), &CoreClient::projectOpened);
         m_core->saveAs(path);
         QVERIFY(opened.wait(5000));
@@ -77,7 +77,7 @@ private slots:
         QVERIFY(!m_core->isTemporary());
 
         QSignalSpy failed(m_core.get(), &CoreClient::failed);
-        const quint64 request = m_core->openProject(m_folder->filePath(u"missing.semi"_s));
+        const quint64 request = m_core->openProject(m_folder->filePath(u"missing.spx"_s));
         QVERIFY(failed.wait(5000));
         QCOMPARE(failed.first().first().toULongLong(), request);
         QCOMPARE(m_core->projectPath(), path);

@@ -43,7 +43,7 @@ fn new_project(path: &Path) -> Store {
 #[tokio::test]
 async fn comes_back_after_reopening() {
     let folder = tempfile::tempdir().unwrap();
-    let path = folder.path().join("one.semi");
+    let path = folder.path().join("one.spx");
     let store = new_project(&path);
     let first = exchange(&store, "/a?b").await;
     let second = exchange(&store, "/c").await;
@@ -89,7 +89,7 @@ async fn a_body_is_cut_at_the_limit() {
 #[tokio::test]
 async fn a_path_with_vietnamese_letters() {
     let folder = tempfile::tempdir().unwrap();
-    let path = folder.path().join("Dự án thử").join("bản 1.semi");
+    let path = folder.path().join("Dự án thử").join("bản 1.spx");
     std::fs::create_dir(path.parent().unwrap()).unwrap();
     let store = new_project(&path);
     let id = exchange(&store, "/").await;
@@ -100,7 +100,7 @@ async fn a_path_with_vietnamese_letters() {
 #[tokio::test]
 async fn a_second_opening_says_in_use() {
     let folder = tempfile::tempdir().unwrap();
-    let path = folder.path().join("one.semi");
+    let path = folder.path().join("one.spx");
     let store = new_project(&path);
     assert_eq!(Store::open(&path).err(), Some(StoreError::InUse));
     let other = Store::create_temp(folder.path()).unwrap();
@@ -112,7 +112,7 @@ async fn a_second_opening_says_in_use() {
 #[tokio::test]
 async fn save_as_keeps_what_is_still_running() {
     let folder = tempfile::tempdir().unwrap();
-    let path = folder.path().join("one.semi");
+    let path = folder.path().join("one.spx");
     std::fs::write(&path, "an older file that the user has agreed to replace").unwrap();
     let store = Store::create_temp(folder.path()).unwrap();
     assert!(store.is_temporary());
@@ -130,7 +130,7 @@ async fn save_as_keeps_what_is_still_running() {
     assert_eq!(store.rows(&[id]).unwrap()[0].state, State::Done);
     drop(store);
     let files: Vec<_> = std::fs::read_dir(folder.path()).unwrap().map(|entry| entry.unwrap().file_name()).collect();
-    assert_eq!(files, ["one.semi"]);
+    assert_eq!(files, ["one.spx"]);
 }
 
 #[tokio::test]
@@ -138,7 +138,7 @@ async fn a_failed_save_as_changes_nothing() {
     let folder = tempfile::tempdir().unwrap();
     let store = Store::create_temp(folder.path()).unwrap();
     let id = exchange(&store, "/").await;
-    assert!(matches!(store.save_as(&folder.path().join("missing").join("one.semi")), Err(StoreError::Io(_))));
+    assert!(matches!(store.save_as(&folder.path().join("missing").join("one.spx")), Err(StoreError::Io(_))));
     assert!(store.is_temporary());
     assert_eq!(store.rows(&[id]).unwrap().len(), 1);
 }
@@ -146,7 +146,7 @@ async fn a_failed_save_as_changes_nothing() {
 #[tokio::test]
 async fn a_failing_disk_does_not_block() {
     let folder = tempfile::tempdir().unwrap();
-    let path = folder.path().join("one.semi");
+    let path = folder.path().join("one.spx");
     let store = new_project(&path);
     let told = Arc::new(Mutex::new(0));
     let count = told.clone();
@@ -156,7 +156,7 @@ async fn a_failing_disk_does_not_block() {
         }
     });
     assert_eq!(store.problem(), None);
-    rusqlite::Connection::open(&path).unwrap().execute_batch("DROP TABLE body").unwrap();
+    look_into(&path).execute_batch("DROP TABLE body").unwrap();
     let work = async {
         // More than may wait at any time.
         for _ in 0..200 {
@@ -174,7 +174,7 @@ async fn a_failing_disk_does_not_block() {
 #[tokio::test]
 async fn a_disk_that_works_again_is_told() {
     let folder = tempfile::tempdir().unwrap();
-    let path = folder.path().join("one.semi");
+    let path = folder.path().join("one.spx");
     let store = new_project(&path);
     let told = Arc::new(Mutex::new(Vec::new()));
     let list = told.clone();
@@ -183,7 +183,7 @@ async fn a_disk_that_works_again_is_told() {
         Change::Solved => list.lock().unwrap().push("solved"),
         Change::Rows(_) | Change::Frames => {}
     });
-    let other = rusqlite::Connection::open(&path).unwrap();
+    let other = look_into(&path);
     other.execute_batch("ALTER TABLE exchange RENAME TO away").unwrap();
     exchange(&store, "/lost").await;
     store.flush().await;
@@ -203,11 +203,11 @@ fn only_the_owner_reads_projects() {
     let store = Store::create_temp(&folder.path().join("temporary")).unwrap();
     let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
     assert_eq!((mode(&folder.path().join("temporary")), mode(&store.path())), (0o700, 0o600));
-    let path = folder.path().join("one.semi");
+    let path = folder.path().join("one.spx");
     store.save_as(&path).unwrap();
     assert_eq!(mode(&path), 0o600);
     store.write(|connection| Ok(connection.execute("INSERT INTO setting(key, value) VALUES (1, 2)", [])?)).unwrap();
-    assert_eq!(mode(&folder.path().join("one.semi-wal")), 0o600);
+    assert_eq!(mode(&folder.path().join("one.spx-wal")), 0o600);
 }
 
 #[tokio::test]
@@ -271,6 +271,53 @@ async fn knows_which_requests_have_parameters() {
         assert_eq!(store.rows(&[id]).unwrap()[0].params, expected, "{start:?}");
     }
     assert_eq!(store.count(), 5);
+}
+
+/// As another program would have to do it.
+fn look_into(path: &Path) -> rusqlite::Connection {
+    let connection = rusqlite::Connection::open(path).unwrap();
+    semi_core::store::unlock(&connection).unwrap();
+    connection
+}
+
+#[tokio::test]
+async fn a_project_has_a_format_of_its_own() {
+    let folder = tempfile::tempdir().unwrap();
+    let store = Store::create_temp(folder.path()).unwrap();
+    let id = store.begin(start("/a-target-that-can-be-found")).await;
+    store.flush().await;
+    let path = folder.path().join("one.spx");
+    let temporary = store.path();
+    let check = |path: &Path| {
+        let bytes = std::fs::read(path).unwrap();
+        assert!(bytes.starts_with(b"SemiProxy spx 1\0"));
+        let wal = std::fs::read(path.with_extension("spx-wal")).unwrap_or_default();
+        assert!(![bytes, wal].concat().windows(12).any(|part| part == b"a-target-tha"));
+        let other = rusqlite::Connection::open(path).unwrap();
+        assert!(other.query_row("SELECT count(*) FROM exchange", [], |row| row.get::<_, i64>(0)).is_err());
+    };
+    check(&temporary);
+    store.save_as(&path).unwrap();
+    drop(store);
+    check(&path);
+    assert_eq!(Store::open(&path).unwrap().rows(&[id]).unwrap()[0].target, "/a-target-that-can-be-found");
+}
+
+#[test]
+fn an_older_file_is_saved_in_the_new_format() {
+    let folder = tempfile::tempdir().unwrap();
+    let store = Store::open(&first_version(folder.path())).unwrap();
+    let before = store.message(4, Side::Response).unwrap();
+    let path = folder.path().join("new.spx");
+    store.save_as(&path).unwrap();
+    drop(store);
+    assert!(std::fs::read(&path).unwrap().starts_with(b"SemiProxy spx 1\0"));
+    let store = Store::open(&path).unwrap();
+    assert_eq!((store.count(), store.message(4, Side::Response).unwrap()), (5, before));
+    let vacuum: i64 = store.read(|database| Ok(database.query_row("PRAGMA auto_vacuum", [], |row| row.get(0))?)).unwrap();
+    assert_eq!(vacuum, 2, "it gets smaller when something is deleted");
+    // The old one is still what it was.
+    assert_eq!(Store::open(&folder.path().join("old.semi")).unwrap().count(), 5);
 }
 
 /// Made by the first version of the file, with five rows.
@@ -366,7 +413,7 @@ async fn what_was_written_can_be_read_at_once() {
 #[test]
 fn a_text_file_is_not_a_project() {
     let folder = tempfile::tempdir().unwrap();
-    let path = folder.path().join("notes.semi");
+    let path = folder.path().join("notes.spx");
     for content in [&b""[..], b"hello", &[b'x'; 5000]] {
         std::fs::write(&path, content).unwrap();
         assert_eq!(Store::open(&path).err(), Some(StoreError::NotAProject));
@@ -375,16 +422,16 @@ fn a_text_file_is_not_a_project() {
     let other = folder.path().join("other.db");
     rusqlite::Connection::open(&other).unwrap().execute_batch("CREATE TABLE t(a)").unwrap();
     assert_eq!(Store::open(&other).err(), Some(StoreError::NotAProject));
-    assert!(matches!(Store::open(&folder.path().join("missing.semi")), Err(StoreError::Io(_))));
-    assert!(!folder.path().join("missing.semi").exists());
+    assert!(matches!(Store::open(&folder.path().join("missing.spx")), Err(StoreError::Io(_))));
+    assert!(!folder.path().join("missing.spx").exists());
 }
 
 #[test]
 fn a_newer_file_is_left_alone() {
     let folder = tempfile::tempdir().unwrap();
-    let path = folder.path().join("one.semi");
+    let path = folder.path().join("one.spx");
     drop(new_project(&path));
-    rusqlite::Connection::open(&path).unwrap().execute_batch("PRAGMA user_version = 99").unwrap();
+    look_into(&path).execute_batch("PRAGMA user_version = 99").unwrap();
     let before = std::fs::read(&path).unwrap();
     assert_eq!(Store::open(&path).err(), Some(StoreError::NewerVersion(99)));
     assert_eq!(std::fs::read(&path).unwrap(), before);
@@ -416,7 +463,7 @@ fn what_is_deleted_makes_the_file_smaller() {
     let folder = tempfile::tempdir().unwrap();
     let engine = semi_core::engine::Engine::start(folder.path(), std::sync::Arc::new(|| {})).unwrap();
     let store = engine.store();
-    let path = folder.path().join("mine.semi");
+    let path = folder.path().join("mine.spx");
     store.save_as(&path).unwrap();
     let fill = "INSERT INTO attack(id, name, config, started_ms, done) VALUES (1, '', '', 0, 1);
         WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 1999)

@@ -1,13 +1,10 @@
 SemiProxy is a native desktop tool to intercept, inspect and replay HTTP traffic.
 
-New in 0.2.1:
+New in 0.3.0:
 
-- Ids that an AI gets belong to one project. After another one was opened, no connected program can read the wrong request with an old id.
-- Private keys and the keys of AWS, GitHub, GitLab, Stripe, Slack, Google and AI services are hidden from an AI by their shape, also without a name beside them.
-- A hidden value no longer follows a redirect to another port, or from HTTPS to HTTP.
-- The window says so when an AI sees all secrets.
-- Deleting the results of an attack makes the file of a new project smaller, and does not stop the window.
-- The settings say where the setup for VS Code and Cursor has to be saved.
+- Projects are saved as `.spx`, a format of SemiProxy itself that other programs cannot read. It is encrypted, but with a key that is part of the program and the same for all: whoever has SemiProxy can open every project. It does not protect the cookies and tokens in it.
+- Projects from before, `.semi`, can still be opened. **Save as** makes an `.spx` of them.
+- As before everything is written into the file at once, and SemiProxy asks when it is closed if a project was never saved.
 
 | System | To install | Without installing |
 |---|---|---|

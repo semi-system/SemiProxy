@@ -62,7 +62,7 @@ private slots:
     void projectComesBack()
     {
         fill(20);
-        const QString path = m_folder->filePath(u"Dự án.semi"_s);
+        const QString path = m_folder->filePath(u"Dự án.spx"_s);
         m_picked = path;
         trigger(u"Save as"_s);
         QTRY_VERIFY(m_window->windowTitle().startsWith(u"Dự án"_s));
@@ -77,7 +77,7 @@ private slots:
         QVERIFY(m_window->windowTitle().startsWith(u"Dự án"_s));
         QCOMPARE(AppSettings::load().recentProjects, QStringList{path});
         // The reminder comes once.
-        m_picked = m_folder->filePath(u"other.semi"_s);
+        m_picked = m_folder->filePath(u"other.spx"_s);
         trigger(u"Save as"_s);
         QTRY_VERIFY(m_window->windowTitle().startsWith(u"other"_s));
         QVERIFY(m_window->banners()->texts().isEmpty());
@@ -93,7 +93,7 @@ private slots:
         QCOMPARE(m_asked.size(), 1);
         QVERIFY(m_window->isVisible());
 
-        m_picked = m_folder->filePath(u"kept.semi"_s);
+        m_picked = m_folder->filePath(u"kept.spx"_s);
         answer(u"Save"_s);
         m_window->close();
         QTRY_VERIFY(!m_window->isVisible());
@@ -119,7 +119,7 @@ private slots:
 
     void aProjectThatCannotBeOpenedIsTold()
     {
-        m_picked = m_folder->filePath(u"notes.semi"_s);
+        m_picked = m_folder->filePath(u"notes.spx"_s);
         QFile file(m_picked);
         QVERIFY(file.open(QIODevice::WriteOnly));
         file.write("hello");
@@ -131,7 +131,7 @@ private slots:
     void leftoverIsOfferedOnce()
     {
         fill(5);
-        const QString path = m_folder->filePath(u"temporary/temporary-1-1.semi"_s);
+        const QString path = m_folder->filePath(u"temporary/temporary-1-1.spx"_s);
         m_core->saveAs(path);
         QTRY_VERIFY(!m_core->isTemporary());
         m_window.reset();
@@ -189,7 +189,7 @@ private slots:
     void deletingLeftoversAsks()
     {
         fill(5);
-        const QString path = m_folder->filePath(u"temporary/temporary-1-1.semi"_s);
+        const QString path = m_folder->filePath(u"temporary/temporary-1-1.spx"_s);
         m_core->saveAs(path);
         QTRY_VERIFY(!m_core->isTemporary());
         open();
@@ -208,7 +208,10 @@ private slots:
     void theSaveDialogAddsTheSuffixItself()
     {
         const std::unique_ptr<QFileDialog> dialog(m_window->makeFileDialog(true));
-        QCOMPARE(dialog->defaultSuffix(), u"semi"_s);
+        QCOMPARE(dialog->defaultSuffix(), u"spx"_s);
+        QVERIFY(dialog->nameFilters().first().contains(u"*.spx"_s));
+        // Projects from before.
+        QVERIFY(std::unique_ptr<QFileDialog>(m_window->makeFileDialog(false))->nameFilters().first().contains(u"*.semi"_s));
         QCOMPARE(dialog->acceptMode(), QFileDialog::AcceptSave);
         QVERIFY(!dialog->testOption(QFileDialog::DontConfirmOverwrite));
     }

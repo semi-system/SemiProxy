@@ -58,6 +58,13 @@ FunctionEnd
 ; Exactly the files of this version, and folders only if nothing else is in them. tools/package.py makes the list.
 !include "${REMOVE}"
 
+; Unless another program has it by now.
+!macro FORGET ending
+  ReadRegStr $0 HKCU "Software\Classes\${ending}" ""
+  StrCmp $0 "SemiProxy.Project" 0 +2
+  DeleteRegKey HKCU "Software\Classes\${ending}"
+!macroend
+
 !macro TELL_WINDOWS
   ; The kind of file is another one now, which concerns its icon.
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
@@ -77,6 +84,8 @@ Section
   WriteUninstaller "$INSTDIR\uninstall.exe"
   CreateShortcut "$SMPROGRAMS\${NAME}.lnk" "$INSTDIR\semiproxy.exe"
 
+  WriteRegStr HKCU "Software\Classes\.spx" "" "SemiProxy.Project"
+  ; Projects from before 0.3.
   WriteRegStr HKCU "Software\Classes\.semi" "" "SemiProxy.Project"
   WriteRegStr HKCU "Software\Classes\SemiProxy.Project" "" "SemiProxy project"
   WriteRegStr HKCU "Software\Classes\SemiProxy.Project\DefaultIcon" "" "$INSTDIR\semiproxy.exe,0"
@@ -105,9 +114,8 @@ Section "Uninstall"
   RMDir "$INSTDIR"
   Delete "$SMPROGRAMS\${NAME}.lnk"
   DeleteRegKey HKCU "Software\Classes\SemiProxy.Project"
-  ReadRegStr $0 HKCU "Software\Classes\.semi" ""
-  StrCmp $0 "SemiProxy.Project" 0 +2
-  DeleteRegKey HKCU "Software\Classes\.semi"
+  !insertmacro FORGET ".spx"
+  !insertmacro FORGET ".semi"
   DeleteRegKey HKCU "${KEY}"
   !insertmacro TELL_WINDOWS
 SectionEnd
