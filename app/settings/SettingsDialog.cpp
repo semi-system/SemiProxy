@@ -44,7 +44,7 @@ SettingsDialog::SettingsDialog(const CoreClient *core, const AppSettings &settin
       m_upstreamKind(new QComboBox), m_upstreamHost(new QLineEdit), m_upstreamUser(new QLineEdit), m_upstreamPassword(new QLineEdit),
       m_upstreamExcept(new QLineEdit), m_upstreamPort(new QSpinBox),
       m_buttons(new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel)),
-      m_ai(new QCheckBox(tr("Let AI programs on this computer use SemiProxy"))), m_aiHide(new QCheckBox(tr("Hide cookies, tokens and passwords from them"))),
+      m_ai(new QCheckBox(tr("Let AI programs on this computer use SemiProxy"))), m_aiHide(new QCheckBox(tr("Hide critical secrets from them: cookies, tokens, passwords and keys"))),
       m_aiRights(new QComboBox), m_aiPort(new QSpinBox), m_aiToken(settings.ai.token.isEmpty() ? CoreClient::makeAiToken() : settings.ai.token)
 {
     setWindowTitle(tr("Settings"));
@@ -217,7 +217,7 @@ void SettingsDialog::makeAiSection(QVBoxLayout *all)
     m_aiRights->addItems({tr("Only read"), tr("Read, and send requests into the scope")});
     m_aiRights->setCurrentIndex(ai.send ? 1 : 0);
     m_aiHide->setChecked(ai.hideSecrets);
-    m_aiHide->setToolTip(tr("They see a mark in place of each, and can still use it for the same site. What is a secret is guessed from names, so some "
+    m_aiHide->setToolTip(tr("They see a mark in place of each, and can still use it for the same site. What is a secret is guessed from names and shapes, so some "
                             "can get through, and a search can still find out whether a text is there."));
     m_aiPort->setRange(1024, 65535);
     m_aiPort->setValue(ai.port);
@@ -227,25 +227,30 @@ void SettingsDialog::makeAiSection(QVBoxLayout *all)
     auto *copy = new QPushButton(tr("Copy setup for"));
     copy->setObjectName(u"aiCopy"_s);
     auto *menu = new QMenu(copy);
-    const auto offer = [&](const QString &name, auto make) {
-        menu->addAction(name, this, [this, make] {
+    // Programs say nothing about a file that they do not look for.
+    QLabel *where = plain({});
+    where->setObjectName(u"aiWhere"_s);
+    const auto offer = [&](const QString &name, const QString &place, auto make) {
+        menu->addAction(name, this, [this, make, place, where] {
             AiAccess access;
             access.port = quint16(m_aiPort->value());
             access.token = m_aiToken;
             QGuiApplication::clipboard()->setText(make(access));
+            where->setText(place);
         });
     };
-    offer(tr("Claude Code"), [](const AiAccess &ai) {
+    const QString file = tr("Copied. For VS Code save it as .mcp.json in the folder that you open, not in .vscode; for Cursor as .cursor/mcp.json.");
+    offer(tr("Claude Code"), tr("Copied. Run it in a terminal."), [](const AiAccess &ai) {
         return u"claude mcp add --transport http semiproxy %1 --header \"Authorization: Bearer %2\""_s.arg(ai.url(), ai.token);
     });
     const auto json = [](const QJsonObject &server) {
         return QString::fromUtf8(QJsonDocument(QJsonObject{{u"mcpServers"_s, QJsonObject{{u"semiproxy"_s, server}}}}).toJson());
     };
-    offer(tr("VS Code, Cursor and others that take an address"), [json](const AiAccess &ai) {
+    offer(tr("VS Code, Cursor and others that take an address"), file + u' ' + tr("The token is in it, so do not commit or share it."), [json](const AiAccess &ai) {
         return json({{u"type"_s, u"http"_s}, {u"url"_s, ai.url()}, {u"headers"_s, QJsonObject{{u"Authorization"_s, u"Bearer "_s + ai.token}}},
                      {u"tools"_s, QJsonArray{u"*"_s}}});
     });
-    offer(tr("Others that start a command"), [json](const AiAccess &) {
+    offer(tr("Others that start a command"), file, [json](const AiAccess &) {
         QJsonArray arguments{u"--mcp"_s};
         const QStringList own = QCoreApplication::arguments();
         if (const qsizetype data = own.indexOf(u"--data"_s); data > 0 && data + 1 < own.size())
@@ -272,6 +277,7 @@ void SettingsDialog::makeAiSection(QVBoxLayout *all)
     all->addLayout(line);
     all->addWidget(m_aiHide);
     all->addLayout(buttons);
+    all->addWidget(where);
     const auto check = [this, copy, fresh] {
         for (QWidget *widget : std::initializer_list<QWidget *>{m_aiRights, m_aiPort, m_aiHide, copy, fresh})
             widget->setEnabled(m_ai->isChecked());

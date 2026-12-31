@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.28)
-project(semiproxy VERSION 0.2.0 LANGUAGES C CXX)
+project(semiproxy VERSION 0.2.1 LANGUAGES C CXX)
 
 option(SANITIZE "Build the C++ side with AddressSanitizer and UBSan" OFF)
 

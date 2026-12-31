@@ -439,7 +439,8 @@ fn follow(sent: &Sent, options: &SendOptions, scope: &Scope) -> Option<(Target, 
     let same = (target.host.eq_ignore_ascii_case(&sent.target.host), target.port, target.tls) == (true, sent.target.port, sent.target.tls);
     let allowed = match redirects {
         Redirects::Never => false,
-        Redirects::SameHost => target.host.eq_ignore_ascii_case(&sent.target.host),
+        // For an AI another port, or the way without TLS, is somebody else: there may be hidden values in the request.
+        Redirects::SameHost => same || (!options.confined && target.host.eq_ignore_ascii_case(&sent.target.host)),
         Redirects::InScope => scope.contains(&target.url(&path)),
         Redirects::Always => true,
     };

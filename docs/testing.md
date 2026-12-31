@@ -41,6 +41,8 @@ SemiProxy never used more than 111 MB of memory for this.
 
 2026-12-31, Windows, Claude Code 2 as a client of the AI access: it connects over HTTP, a wrong token is refused, and `semiproxy --mcp` answers through input and output.
 
+2026-12-31, Linux, VS Code 1.151 on a display that nobody sees: with the setup from the settings in `.mcp.json` it finds all tools, over HTTP and with `semiproxy --mcp`, and reads the history. The same text in `.vscode/mcp.json` is ignored without a word.
+
 2026-12-31, Windows: SemiProxy was ended by force in the middle of a download. The next start offered its project, and it opens with what had come until then.
 
 2026-12-31, Windows, Edge: a new profile signs in with the account of Windows by itself. With the arguments of SemiProxy it does not (`account_info` stays empty), and SmartScreen is not told what is visited. A login with a form and a session cookie works through the proxy, on a public site for such tests.

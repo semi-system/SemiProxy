@@ -1,6 +1,6 @@
 //! What an AI can do.
 
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Weak};
 
 use semi_core::codec::{self, Codec};
 use semi_core::compare::{Difference, Unit, compare};
@@ -39,8 +39,8 @@ pub(crate) struct Tools {
     pub stop: watch::Receiver<bool>,
     /// Ends a search that nobody waits for any more.
     pub cancel: Cancel,
-    /// The project in which the numbers of rows were read that are known by now.
-    pub project: Mutex<Option<u64>>,
+    /// Nobody can tell from the outside what the marks of projects are made of.
+    pub key: [u8; 32],
 }
 
 type Outcome = Result<Value, String>;
@@ -99,7 +99,7 @@ impl Tools {
                     "statuses": { "type": "array", "items": { "enum": ["1xx", "2xx", "3xx", "4xx", "5xx", "none"] } },
                     "types": { "type": "array", "items": { "enum": ["html", "script", "css", "json", "xml", "image", "text", "other"] } },
                     "in_scope": flag("Only what is in scope"),
-                    "before_id": number("Only older ones than this id, to go on with the next page"),
+                    "before_id": text("Only older ones than this id, to go on with the next page"),
                     "limit": number("50 if not given, 200 at most"),
                 }),
                 &[],
@@ -108,7 +108,7 @@ impl Tools {
                 "get_exchange",
                 "Read a request and its response",
                 "Both messages of a row of the history, not compressed.",
-                with(json!({ "id": number("From search_history") })),
+                with(json!({ "id": text("From search_history") })),
                 &["id"],
             ),
             tool(
@@ -127,8 +127,8 @@ impl Tools {
                 "What was said on WebSockets, the newest first.",
                 json!({
                     "text": text("Words that all have to be in the message or its address"),
-                    "exchange_id": number("Only of the connection that began with this request"),
-                    "before_id": number("Only older ones than this id"),
+                    "exchange_id": text("Only of the connection that began with this request"),
+                    "before_id": text("Only older ones than this id"),
                     "limit": number("50 if not given, 200 at most"),
                 }),
                 &[],
@@ -138,7 +138,7 @@ impl Tools {
                 "Results of Intruder",
                 "Without an id all attacks of the project. With one its results, or with a number as well both messages of that result.",
                 with(json!({
-                    "attack_id": number("From the list, or from start_attack"),
+                    "attack_id": text("From the list, or from start_attack"),
                     "number": number("A result, to read its messages"),
                     "text": text("Only results with all these words, such as a payload or 200"),
                     "sort": { "enum": ["number", "payload", "status", "length", "duration", "error"] },
@@ -152,7 +152,7 @@ impl Tools {
                 "get_sent",
                 "Read what was sent",
                 "Both messages of something that was sent with send_request, without sending it again.",
-                with(json!({ "entry_id": number("From send_request") })),
+                with(json!({ "entry_id": text("From send_request") })),
                 &["entry_id"],
             ),
             tool(
@@ -170,7 +170,7 @@ impl Tools {
                 "compare",
                 "Compare two responses",
                 "What is different between the responses of two rows of the history.",
-                json!({ "first_id": number("From search_history"), "second_id": number("From search_history") }),
+                json!({ "first_id": text("From search_history"), "second_id": text("From search_history") }),
                 &["first_id", "second_id"],
             ),
             tool(
@@ -228,7 +228,7 @@ impl Tools {
                 "stop_attack",
                 "Stop an attack",
                 "Only one that you have started. What was sent already stays.",
-                json!({ "attack_id": number("From start_attack") }),
+                json!({ "attack_id": text("From start_attack") }),
                 &["attack_id"],
             ),
         ];
@@ -242,9 +242,6 @@ impl Tools {
         let sends = SENDING.contains(&name);
         let outcome = if sends && !self.rights.send {
             Err("The user only lets you read. They can allow sending in the settings of SemiProxy".to_owned())
-        } else if self.is_another_project(&engine, name == "get_scope") {
-            Err("Another project is open now, in which every id means something else. Nothing was done. Begin again with get_scope"
-                .to_owned())
         } else if name == "send_request" {
             let mut stop = self.stop.clone();
             tokio::select! {
@@ -267,9 +264,12 @@ impl Tools {
                 "get_sent" => Tools::get_sent,
                 _ => return None,
             };
-            let (tools, engine, arguments) = (self.clone(), engine.clone(), arguments.clone());
-            let run = tokio::task::spawn_blocking(move || run(&tools, &engine, &arguments));
-            run.await.unwrap_or_else(|_| Err("Something went wrong inside SemiProxy".into()))
+            let before = engine.project_number();
+            let (tools, inside, arguments) = (self.clone(), engine.clone(), arguments.clone());
+            let run = tokio::task::spawn_blocking(move || run(&tools, &inside, &arguments));
+            let outcome = run.await.unwrap_or_else(|_| Err("Something went wrong inside SemiProxy".into()));
+            // What was read may be of both.
+            if !sends && engine.project_number() != before { Err("Another project was opened just now. Ask again".into()) } else { outcome }
         };
         // The user sees what is done in their name, but not what was hidden.
         let detail = ["url", "text", "id", "attack_id", "path"].iter().find_map(|key| arguments.get(key)).map(|value| match value {
@@ -295,14 +295,35 @@ impl Tools {
         if self.rights.hide { self.secrets.hide_value(host, value) } else { value.to_owned() }
     }
 
-    /// Whether there is another project than the one that was looked at with `get_scope` the last time.
-    fn is_another_project(&self, engine: &Engine, begins: bool) -> bool {
-        let now = engine.project_number();
-        let mut known = self.project.lock().unwrap_or_else(PoisonError::into_inner);
-        if begins {
-            *known = Some(now);
+    /// Tells the projects apart that are opened one after the other, also if SemiProxy was started again.
+    fn project(&self, engine: &Engine) -> String {
+        let sum = openssl::sha::sha256(&[&self.key[..], &engine.project_number().to_be_bytes()].concat());
+        sum[..3].iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    /// The number that the user sees, with its project: whoever keeps it for long would mean something else in another one.
+    fn id(&self, engine: &Engine, number: u64) -> Value {
+        json!(format!("{number}@{}", self.project(engine)))
+    }
+
+    /// The number of an id. Without a project it comes from the user, and is one of what is open.
+    fn given(&self, engine: &Engine, arguments: &Value, name: &str) -> Result<Option<u64>, String> {
+        let text = match &arguments[name] {
+            Value::Null => return Ok(None),
+            Value::String(text) => text.clone(),
+            other => other.to_string(),
+        };
+        let (number, project) = text.split_once('@').map_or((text.as_str(), None), |(number, project)| (number, Some(project)));
+        if project.is_some_and(|project| project != self.project(engine)) {
+            return Err(format!(
+                "{text} is of another project, or from before SemiProxy was started again. Nothing was done. Search again"
+            ));
         }
-        *known.get_or_insert(now) != now
+        number.trim().parse().map(Some).map_err(|_| format!("{name} is not an id: {text}"))
+    }
+
+    fn needed(&self, engine: &Engine, arguments: &Value, name: &str) -> Result<u64, String> {
+        self.given(engine, arguments, name)?.ok_or_else(|| format!("{name} is missing"))
     }
 
     /// A request as it goes out, with everything that was hidden, and whether there was anything.
@@ -407,7 +428,7 @@ impl Tools {
             semi_core::filter::FilterError::BadRegex(why) => format!("The regular expression is wrong: {why}"),
             other => format!("{other:?}"),
         })?;
-        let before = whole(arguments, "before_id").map_or(u64::MAX, |id| id as u64);
+        let before = self.given(engine, arguments, "before_id")?.unwrap_or(u64::MAX);
         let some: Vec<_> = ids.iter().copied().filter(|id| *id < before).take(limit(arguments)).collect();
         let rows = store.rows(&some).map_err(|error| error.to_string())?;
         let urls: Vec<_> = rows.iter().map(semi_core::store::Row::url).collect();
@@ -417,7 +438,7 @@ impl Tools {
         let mut next = || hidden.next().unwrap_or_default();
         let rows = rows.iter().map(|row| {
             let mut shown = json!({
-                "id": row.id,
+                "id": self.id(engine, row.id),
                 "method": row.method,
                 "url": next(),
                 "status": row.status,
@@ -441,16 +462,16 @@ impl Tools {
         let rows: Vec<_> = rows.collect();
         let mut answer = json!({ "found": ids.len(), "requests": rows });
         if let Some(last) = some.last().filter(|last| ids.last() < Some(last)) {
-            answer["next_before_id"] = json!(last);
+            answer["next_before_id"] = self.id(engine, *last);
         }
         Ok(answer)
     }
 
     fn get_exchange(&self, engine: &Engine, arguments: &Value) -> Outcome {
-        let id = needed(arguments, "id")?;
+        let id = self.needed(engine, arguments, "id")?;
         let failed = |error: semi_core::store::StoreError| error.to_string();
         let row = engine.store().rows(&[id]).map_err(failed)?.pop().ok_or("There is no request with this id in the project")?;
-        let mut answer = json!({ "id": id, "url": self.hide(&row.host, &row.url()), "tls": row.tls_version, "ip": row.ip, "duration_ms": row.duration_ms });
+        let mut answer = json!({ "id": self.id(engine, id), "url": self.hide(&row.host, &row.url()), "tls": row.tls_version, "ip": row.ip, "duration_ms": row.duration_ms });
         for (name, side) in [("request", Side::Request), ("response", Side::Response)] {
             if let Some(view) = engine.message(id, side).map_err(failed)? {
                 answer[name] = self.show(&row.host, &view, arguments);
@@ -478,8 +499,8 @@ impl Tools {
 
     fn websocket_messages(&self, engine: &Engine, arguments: &Value) -> Outcome {
         let filter = WsFilter { text: text(arguments, "text").to_owned(), in_scope: false };
-        let before = whole(arguments, "before_id").map_or(u64::MAX, |id| id as u64);
-        let exchange = whole(arguments, "exchange_id").map(|id| id as u64);
+        let before = self.given(engine, arguments, "before_id")?.unwrap_or(u64::MAX);
+        let exchange = self.given(engine, arguments, "exchange_id")?;
         let found = engine.frames_before(&filter, exchange, before, limit(arguments)).map_err(|error| error.to_string())?;
         let texts: Vec<_> = found
             .into_iter()
@@ -494,8 +515,8 @@ impl Tools {
         let mut next = || hidden.next().unwrap_or_default();
         let shown = texts.iter().map(|(_, row, _)| {
             json!({
-                "id": row.id,
-                "exchange_id": row.exchange,
+                "id": self.id(engine, row.id),
+                "exchange_id": self.id(engine, row.exchange),
                 "url": next(),
                 "direction": if row.outgoing { "to_server" } else { "to_client" },
                 "type": format!("{:?}", row.kind).to_lowercase(),
@@ -517,7 +538,7 @@ impl Tools {
         let all = engine.attacks();
         let describe = |attack: &semi_core::intruder::runner::AttackInfo| {
             json!({
-                "attack_id": attack.id,
+                "attack_id": self.id(engine, attack.id),
                 "name": attack.name,
                 "target": attack.config.target.url("/"),
                 "state": phase(attack.phase),
@@ -527,7 +548,7 @@ impl Tools {
                 "problem": attack.problem,
             })
         };
-        let Some(id) = whole(arguments, "attack_id").map(|id| id as u64) else {
+        let Some(id) = self.given(engine, arguments, "attack_id")? else {
             return Ok(json!({ "attacks": all.iter().map(describe).collect::<Vec<_>>() }));
         };
         let attack = all.iter().find(|attack| attack.id == id).ok_or("There is no such attack")?;
@@ -611,7 +632,7 @@ impl Tools {
 
     fn compare(&self, engine: &Engine, arguments: &Value) -> Outcome {
         let read = |name: &str| -> Result<String, String> {
-            let id = needed(arguments, name)?;
+            let id = self.needed(engine, arguments, name)?;
             let row = engine.store().rows(&[id]).map_err(|error| error.to_string())?.pop().ok_or(format!("There is no request {id}"))?;
             let view = engine.message(id, Side::Response).map_err(|error| error.to_string())?.unwrap_or_default();
             Ok(self.hide(&row.host, &String::from_utf8_lossy(&[view.head, view.pretty].concat())))
@@ -653,14 +674,14 @@ impl Tools {
         if answer.as_object_mut().and_then(|answer| answer.remove("next_offset")).is_some() {
             answer["more"] = json!("Read the rest with get_sent and this entry_id");
         }
-        answer["entry_id"] = json!(entry);
+        answer["entry_id"] = entry.map_or(Value::Null, |entry| self.id(engine, entry));
         answer["duration_ms"] = json!(u64::try_from(sent.total.as_millis()).unwrap_or(u64::MAX));
         answer["redirects"] = json!(sent.redirects);
         Ok(answer)
     }
 
     fn get_sent(&self, engine: &Engine, arguments: &Value) -> Outcome {
-        let id = needed(arguments, "entry_id")?;
+        let id = self.needed(engine, arguments, "entry_id")?;
         let found = engine.entry(id).map_err(|error| error.to_string())?;
         let (target, request, response) = found.ok_or("Nothing was sent under this number, or its tab was closed")?;
         Ok(json!({
@@ -738,11 +759,11 @@ impl Tools {
             return Err(format!("This would be more than {MOST_REQUESTS} requests. Use fewer payloads"));
         }
         let id = engine.attack_start(TAB, &config)?;
-        Ok(json!({ "attack_id": id, "requests": total }))
+        Ok(json!({ "attack_id": self.id(engine, id), "requests": total }))
     }
 
     fn stop_attack(&self, engine: &Engine, arguments: &Value) -> Outcome {
-        let id = needed(arguments, "attack_id")?;
+        let id = self.needed(engine, arguments, "attack_id")?;
         // Those of the user may have run for hours, and cannot go on again.
         if !engine.attack(id).is_some_and(|attack| attack.config.confined) {
             return Err("You did not start an attack with this id".into());
@@ -776,10 +797,6 @@ fn whole(arguments: &Value, name: &str) -> Option<usize> {
     // Some write numbers as text.
     let value = &arguments[name];
     value.as_u64().or_else(|| value.as_str()?.parse().ok()).and_then(|number| usize::try_from(number).ok())
-}
-
-fn needed(arguments: &Value, name: &str) -> Result<u64, String> {
-    whole(arguments, name).map(|number| number as u64).ok_or_else(|| format!("{name} is missing"))
 }
 
 fn limit(arguments: &Value) -> usize {

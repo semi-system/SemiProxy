@@ -2,6 +2,9 @@
 
 #include <QTableView>
 
+// The look that all tables have.
+void dress(QTableView *table, int rowHeight);
+
 // A table of many rows, as the history and the results of an attack are.
 class DataTable : public QTableView
 {

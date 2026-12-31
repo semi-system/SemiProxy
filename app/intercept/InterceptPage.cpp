@@ -1,6 +1,7 @@
 #include "InterceptPage.h"
 
 #include "CoreClient.h"
+#include "DataTable.h"
 #include "MessageEditor.h"
 #include "MessagePane.h"
 #include "Tokens.h"
@@ -65,17 +66,7 @@ InterceptPage::InterceptPage(CoreClient *core, QWidget *parent)
 
     m_queue->setColumnCount(6);
     m_queue->setHorizontalHeaderLabels({tr("Time"), tr("Type"), tr("Method"), tr("URL"), tr("Status"), tr("Length")});
-    m_queue->setSelectionBehavior(QTableWidget::SelectRows);
-    m_queue->setSelectionMode(QTableWidget::SingleSelection);
-    m_queue->setEditTriggers(QTableWidget::NoEditTriggers);
-    m_queue->setShowGrid(false);
-    m_queue->setWordWrap(false);
-    m_queue->verticalHeader()->hide();
-    m_queue->verticalHeader()->setSectionResizeMode(QHeaderView::Fixed);
-    m_queue->verticalHeader()->setMinimumSectionSize(t.rowHeight);
-    m_queue->verticalHeader()->setDefaultSectionSize(t.rowHeight);
-    m_queue->horizontalHeader()->setHighlightSections(false);
-    m_queue->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    dress(m_queue, t.rowHeight);
     const QList<int> widths{84, 84, 84, 700, 78, 90};
     for (int i = 0; i < widths.size(); ++i)
         m_queue->setColumnWidth(i, widths[i]);

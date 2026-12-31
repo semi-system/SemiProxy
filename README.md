@@ -49,11 +49,13 @@ Turn it on in **Settings, AI access**, and use **Copy setup for** there. For Cla
 claude mcp add --transport http semiproxy http://127.0.0.1:8765/mcp --header "Authorization: Bearer <token>"
 ```
 
+For VS Code save the copied text as `.mcp.json` in the folder that you open (in `.vscode/mcp.json` it is ignored), and for Cursor as `.cursor/mcp.json`. The token is in it, so do not commit it.
+
 Programs that start a command instead can use `semiproxy --mcp`; SemiProxy itself has to be running. Both speak the [Model Context Protocol](https://modelcontextprotocol.io).
 
 - It is off until you turn it on, only listens on this computer, and needs the token. Websites cannot reach it.
 - An AI can search and read the history, the site map, WebSocket messages and results of Intruder. Only if you allow it, it can also send requests and start attacks of up to 10,000 requests, and only to addresses that a rule of your **scope** includes. Without such a rule it can send nothing.
-- Cookies, tokens and passwords are hidden from it. It sees a mark such as `[hidden:3fa94c21be07]`, and when it sends that to the same site, SemiProxy puts the real value in. What is a secret is guessed from names and shapes, so some can still get through, and by searching it can find out whether a text is there. Whatever an AI reads goes to whoever runs it.
+- Cookies, tokens, passwords and keys are hidden from it, unless you turn that off beside the access itself. It sees a mark such as `[hidden:3fa94c21be07]`, and when it sends that to the same site, SemiProxy puts the real value in. What is a secret is guessed from names and shapes, so some can still get through, and by searching it can find out whether a text is there. Whatever an AI reads goes to whoever runs it.
 - Sites can write text that is meant to mislead an AI. SemiProxy tells it so, but keep the scope small, and look at what it does: everything it sends is in the tab **AI** of Repeater or in Intruder, and the status bar shows its last calls.
 
 ## The certificate

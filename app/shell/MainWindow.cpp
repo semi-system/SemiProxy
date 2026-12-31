@@ -213,7 +213,8 @@ void MainWindow::applySettings(const AppSettings &settings)
         if (!problem.isEmpty())
             m_banners->show(u"ai"_s, tr("AI programs have no access. %1").arg(problem), {{tr("Settings"), [this] { openSettings(); }}});
         m_ai->setVisible(m_aiAccess.on);
-        m_ai->setText(settings.ai.send ? tr("AI may read and send") : tr("AI may read"));
+        const QString rights = settings.ai.send ? tr("AI may read and send") : tr("AI may read");
+        m_ai->setText(settings.ai.hideSecrets ? rights : tr("%1, and sees all secrets").arg(rights));
     }
     m_banners->remove(u"listening"_s);
     if (const QString error = m_core->listen(settings.listeners); !error.isEmpty())

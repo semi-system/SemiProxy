@@ -413,12 +413,6 @@ void HistoryPage::loadMessages(bool again)
     m_responseLoad = m_core->loadMessage(m_id, true, m_editedResponse);
 }
 
-void HistoryPage::annotateCurrent(const QString &notes, int color)
-{
-    if (m_id)
-        m_core->annotate(m_id, notes, color);
-}
-
 void HistoryPage::setMessageLayout(MessageLayout layout)
 {
     m_layout = layout;

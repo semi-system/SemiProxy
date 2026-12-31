@@ -1,5 +1,6 @@
 #include "RuleList.h"
 
+#include "DataTable.h"
 #include "Tokens.h"
 
 #include <QHBoxLayout>
@@ -27,16 +28,7 @@ RuleList::RuleList(const QString &about, const QList<Column> &columns, bool orde
         names << column.name;
     m_table->setColumnCount(int(columns.size()));
     m_table->setHorizontalHeaderLabels(names);
-    m_table->setSelectionBehavior(QTableWidget::SelectRows);
-    m_table->setSelectionMode(QTableWidget::SingleSelection);
-    m_table->setEditTriggers(QTableWidget::NoEditTriggers);
-    m_table->setShowGrid(false);
-    m_table->verticalHeader()->hide();
-    m_table->verticalHeader()->setSectionResizeMode(QHeaderView::Fixed);
-    m_table->verticalHeader()->setMinimumSectionSize(t.controlHeight);
-    m_table->verticalHeader()->setDefaultSectionSize(t.controlHeight);
-    m_table->horizontalHeader()->setHighlightSections(false);
-    m_table->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    dress(m_table, t.controlHeight);
     for (int column = 0; column < columns.size(); ++column) {
         if (columns[column].width)
             m_table->setColumnWidth(column, columns[column].width);
