@@ -1,0 +1,52 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.2.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+license = "Apache-2.0"
+
+[workspace.dependencies]
+aho-corasick = "1"
+semi-core = { path = "crates/semi-core" }
+semi-http = { path = "crates/semi-http" }
+semi-mcp = { path = "crates/semi-mcp" }
+semi-testserver = { path = "crates/semi-testserver" }
+base64 = "0.23"
+brotli = { version = "9", default-features = false, features = ["std"] }
+bytes = "1"
+cxx = "=1.0.206"
+flate2 = "1"
+h2 = "0.4"
+http = "1"
+openssl = { version = "0.10.83", features = ["vendored"] }
+regex = "1"
+rusqlite = { version = "0.44", features = ["bundled"] }
+rustls-native-certs = "0.8"
+ruzstd = "0.9"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+similar = { version = "3.3", default-features = false, features = ["std"] }
+tempfile = "3"
+tokio = { version = "1.55", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+tokio-openssl = "0.6.5"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

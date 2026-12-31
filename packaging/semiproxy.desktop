@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=SemiProxy
+GenericName=HTTP proxy
+Comment=Intercept, inspect and replay HTTP traffic
+Exec=semiproxy %f
+Icon=semiproxy
+Categories=Development;Security;Network;
+Keywords=proxy;http;intercept;repeater;security;
+MimeType=application/x-semiproxy;
+StartupWMClass=semiproxy

@@ -1,0 +1,41 @@
+# What both jobs of build.yml need: the compilers and the system's own libraries.
+name: Prepare
+description: Compilers and system libraries
+
+inputs:
+  system:
+    description: linux or windows
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: System packages
+      if: inputs.system == 'linux'
+      shell: bash
+      run: |
+        sudo apt-get update -qq
+        sudo apt-get install -y -qq --no-install-recommends ninja-build patchelf libgl1-mesa-dev libegl1 libxkbcommon-dev \
+          libfontconfig1 libdbus-1-3 fonts-noto-core xvfb weston
+        # What the package takes along, see tools/package.py.
+        sudo apt-get install -y -qq --no-install-recommends libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 \
+          libxcb-render-util0 libxcb-shape0 libxcb-shm0 libxcb-sync1 libxcb-util1 libxcb-xfixes0 libxcb-xkb1 libxkbcommon-x11-0 libgssapi-krb5-2 libbrotli1
+
+    - uses: actions/setup-python@v7
+      with:
+        python-version: "3.13"
+
+    - name: Perl for OpenSSL
+      # The one that comes with Git, first on the path, lacks modules that are needed.
+      if: inputs.system == 'windows'
+      shell: bash
+      run: echo "OPENSSL_SRC_PERL=C:/Strawberry/perl/bin/perl.exe" >> "$GITHUB_ENV"
+
+    - name: Compiler environment
+      if: inputs.system == 'windows'
+      shell: cmd
+      run: |
+        call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
+        set >> %GITHUB_ENV%
+        rem Git brings another program called link, and Bash finds that one first.
+        echo CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=%VCToolsInstallDir%bin\Hostx64\x64\link.exe>> %GITHUB_ENV%

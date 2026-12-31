@@ -1,0 +1,2 @@
+# The settings that it reads once and keeps until the end.
+leak:libfontconfig

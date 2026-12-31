@@ -1,0 +1,35 @@
+[package]
+name = "semi-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+base64.workspace = true
+bytes.workspace = true
+flate2.workspace = true
+h2.workspace = true
+http.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+semi-http.workspace = true
+openssl.workspace = true
+regex.workspace = true
+rusqlite.workspace = true
+rustls-native-certs.workspace = true
+similar.workspace = true
+tokio.workspace = true
+tokio-openssl.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+semi-testserver.workspace = true
+tempfile.workspace = true
+bytes.workspace = true
+h2.workspace = true
+http.workspace = true

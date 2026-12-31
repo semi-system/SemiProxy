@@ -1,6 +1,6 @@
-target/
-build/
-out/
+/target/
+/build/
+/out/
 *.semi
 *.semi-wal
 *.semi-shm
@@ -9,3 +9,8 @@ out/
 .idea/
 CMakeUserPresets.json
 aqtinstall.log
+fuzz/artifacts/
+fuzz/corpus/
+fuzz/target/
+!crates/semi-core/tests/data/*.semi
+__pycache__/

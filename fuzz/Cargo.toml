@@ -1,0 +1,29 @@
+# Apart from the other crates, because it needs a nightly compiler. CI runs it: see .github/workflows/build.yml.
+[workspace]
+
+[package]
+name = "semi-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+semi-http = { path = "../crates/semi-http" }
+
+[[bin]]
+name = "head"
+path = "fuzz_targets/head.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "body"
+path = "fuzz_targets/body.rs"
+test = false
+doc = false
+bench = false
