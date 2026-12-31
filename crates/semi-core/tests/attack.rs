@@ -67,6 +67,16 @@ impl Setup {
         }
     }
 
+    /// Deletes it, and waits until so many are left.
+    fn delete(&self, id: u64, left: usize) {
+        self.engine.attack_delete(id);
+        let begun = Instant::now();
+        while self.engine.attacks().len() != left {
+            assert!(begun.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     fn server(&self, script: Script) -> TestServer {
         self.runtime.block_on(TestServer::plain(script))
     }
@@ -118,22 +128,22 @@ fn results_can_be_sorted_and_searched() {
     let server = setup.server(routes());
     let id = setup.start(&config(server.port(), "GET /§x§ HTTP/1.1\r\n\r\n", &["carol", "bob", "admin"]));
     setup.results(id);
-    let view = |column, descending, text: &str| {
+    let check = |column, descending, text: &str, wanted: &[u64]| {
         setup.engine.attack_view(id, column, descending, text);
+        let shown = || setup.engine.attack_page(id, 0, 10).iter().map(|row| row.number).collect::<Vec<_>>();
         let begun = Instant::now();
         // It is made anew in the background.
-        while !setup.engine.attack_view_is_ready(id) {
-            assert!(begun.elapsed() < Duration::from_secs(5));
+        while shown() != wanted {
+            assert!(begun.elapsed() < Duration::from_secs(5), "{column:?}: {:?} and not {wanted:?}", shown());
             std::thread::sleep(Duration::from_millis(2));
         }
-        setup.engine.attack_page(id, 0, 10).iter().map(|row| row.number).collect::<Vec<_>>()
     };
-    assert_eq!(view(ResultColumn::Status, false, ""), [3, 2, 0, 1]);
-    assert_eq!(view(ResultColumn::Length, true, ""), [2, 3, 0, 1]);
-    assert_eq!(view(ResultColumn::Payload(0), false, ""), [0, 3, 2, 1]);
-    assert_eq!(view(ResultColumn::Number, true, ""), [3, 2, 1, 0]);
-    assert_eq!(view(ResultColumn::Number, false, "BO"), [2]);
-    assert_eq!(view(ResultColumn::Number, false, "404"), [0, 1]);
+    check(ResultColumn::Status, false, "", &[3, 2, 0, 1]);
+    check(ResultColumn::Length, true, "", &[2, 3, 0, 1]);
+    check(ResultColumn::Payload(0), false, "", &[0, 3, 2, 1]);
+    check(ResultColumn::Number, true, "", &[3, 2, 1, 0]);
+    check(ResultColumn::Number, false, "BO", &[2]);
+    check(ResultColumn::Number, false, "404", &[0, 1]);
 }
 
 #[test]
@@ -244,8 +254,7 @@ fn results_stay_in_the_project() {
     setup.engine.attack_open(done).unwrap();
     setup.wait_for_view(done, 2);
     assert_eq!(setup.engine.attack_page(done, 1, 1)[0].status, Some(200));
-    setup.engine.attack_delete(done).unwrap();
-    assert_eq!(setup.engine.attacks().len(), 1);
+    setup.delete(done, 1);
 }
 
 #[test]
@@ -293,8 +302,7 @@ fn deleting_a_running_attack_leaves_nothing_behind() {
     endless.sets = vec![PayloadSet::new(Source::Null { count: None })];
     let first = setup.start(&endless);
     setup.wait(first, |info| info.sent > 20);
-    setup.engine.attack_delete(first).unwrap();
-    assert!(setup.engine.attacks().is_empty());
+    setup.delete(first, 0);
     let second = setup.start(&config(server.port(), "GET /§x§ HTTP/1.1\r\n\r\n", &["a", "b"]));
     assert_eq!((setup.results(second).len(), setup.info(second).problem), (3, None));
     let orphans = setup.engine.store().read(|connection| {

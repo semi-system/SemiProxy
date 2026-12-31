@@ -77,12 +77,7 @@ static CONNECTOR: LazyLock<Result<SslConnector, ErrorStack>> = LazyLock::new(|| 
     Ok(builder.build())
 });
 
-/// `host` is a name or an address without brackets.
-pub async fn connect_tls(stream: TcpStream, host: &str) -> Result<(SslStream<TcpStream>, TlsInfo), TlsError> {
-    connect_tls_as(stream, host, Offer::Http1).await
-}
-
-/// The same, but the name may be empty: then the server is told none.
+/// `name` is one, or an address without brackets, or empty: then the server is told none.
 pub async fn connect_tls_as(stream: TcpStream, name: &str, offer: Offer) -> Result<(SslStream<TcpStream>, TlsInfo), TlsError> {
     let connector = CONNECTOR.as_ref().map_err(|error| TlsError::Handshake(error.to_string()))?;
     let named = !name.is_empty();

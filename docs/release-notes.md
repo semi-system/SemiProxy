@@ -4,6 +4,9 @@ New in 0.2.1:
 
 - Ids that an AI gets belong to one project. After another one was opened, no connected program can read the wrong request with an old id.
 - Private keys and the keys of AWS, GitHub, GitLab, Stripe, Slack, Google and AI services are hidden from an AI by their shape, also without a name beside them.
+- A hidden value no longer follows a redirect to another port, or from HTTPS to HTTP.
+- The window says so when an AI sees all secrets.
+- Deleting the results of an attack makes the file of a new project smaller, and does not stop the window.
 - The settings say where the setup for VS Code and Cursor has to be saved.
 
 | System | To install | Without installing |

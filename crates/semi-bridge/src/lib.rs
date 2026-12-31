@@ -453,7 +453,7 @@ mod ffi {
         fn attack(self: &Core, id: u64) -> Result<AttackItem>;
         fn attack_open(self: &Core, id: u64) -> Result<()>;
         fn attack_close(self: &Core, id: u64);
-        fn attack_delete(self: &Core, id: u64) -> Result<()>;
+        fn attack_delete(self: &Core, id: u64);
         fn attack_view(self: &Core, id: u64, column: ResultColumnItem, index: u32, descending: bool, text: &str);
         fn attack_count(self: &Core, id: u64) -> u64;
         fn attack_page(self: &Core, id: u64, from: u64, count: u32) -> Vec<ResultItem>;
@@ -847,8 +847,8 @@ impl Core {
         let _ = guard(|| self.0.attack_close(id));
     }
 
-    fn attack_delete(&self, id: u64) -> Result<(), String> {
-        guarded(|| self.0.attack_delete(id))
+    fn attack_delete(&self, id: u64) {
+        let _ = guard(|| self.0.attack_delete(id));
     }
 
     fn attack_view(&self, id: u64, column: ResultColumnItem, index: u32, descending: bool, text: &str) {

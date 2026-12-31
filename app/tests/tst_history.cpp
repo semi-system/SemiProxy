@@ -106,7 +106,7 @@ private slots:
         table()->selectRow(3);
         QTRY_VERIFY(shown(u"responsePane"_s).startsWith("HTTP/1.1 200"));
         QSignalSpy loads(m_core.get(), &CoreClient::messageReady);
-        m_page->annotateCurrent(u"note"_s, 1);
+        m_core->annotate(m_page->currentId(), u"note"_s, 1);
         QTRY_COMPARE(model()->index(3, HistoryModel::Notes).data().toString(), u"note"_s);
         QTest::qWait(500);
         QCOMPARE(loads.count(), 0);
@@ -192,7 +192,7 @@ private slots:
     {
         fill(3);
         table()->selectRow(1);
-        m_page->annotateCurrent(u"look here"_s, 2);
+        m_core->annotate(m_page->currentId(), u"look here"_s, 2);
         QTRY_COMPARE(model()->index(1, HistoryModel::Notes).data().toString(), u"look here"_s);
         QVERIFY(model()->index(1, 0).data(Qt::BackgroundRole).isValid());
         QVERIFY(!model()->index(0, 0).data(Qt::BackgroundRole).isValid());

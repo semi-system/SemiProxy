@@ -626,8 +626,7 @@ void CoreClient::closeAttack(quint64 id)
 
 void CoreClient::deleteAttack(quint64 id)
 {
-    if (const QString error = attempt([&] { d->core->attack_delete(id); }); !error.isEmpty())
-        emit storeProblem(error);
+    d->core->attack_delete(id);
 }
 
 void CoreClient::orderResults(quint64 id, ResultOrder order, int index, bool descending, const QString &words)

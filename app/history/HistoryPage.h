@@ -36,7 +36,6 @@ public:
     void sendToRepeater();
     void sendToIntruder();
     void sendToComparer(quint64 id, bool response);
-    void annotateCurrent(const QString &notes, int color);
 
     MessageLayout messageLayout() const { return m_layout; }
     void setMessageLayout(MessageLayout layout);

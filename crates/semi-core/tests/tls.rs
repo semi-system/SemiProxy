@@ -4,7 +4,7 @@ use openssl::ssl::{SslConnector, SslMethod, SslVersion};
 use openssl::x509::X509;
 use openssl::x509::store::X509StoreBuilder;
 use semi_core::ca::CertAuthority;
-use semi_core::tls::{TlsError, connect_tls};
+use semi_core::tls::{Offer, TlsError, connect_tls_as};
 use semi_testserver::{Script, TestServer, TlsOptions};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream, duplex};
 use tokio::net::{TcpListener, TcpStream};
@@ -101,7 +101,7 @@ fn reply() -> Script {
 async fn speaks_to_tls_1_0_servers() {
     for (version, name) in [(SslVersion::TLS1, "TLSv1"), (SslVersion::TLS1_1, "TLSv1.1"), (SslVersion::TLS1_3, "TLSv1.3")] {
         let server = TestServer::tls(reply(), TlsOptions { newest: Some(version), ..Default::default() }).await;
-        let (mut stream, info) = connect_tls(TcpStream::connect(server.addr()).await.unwrap(), "localhost").await.unwrap();
+        let (mut stream, info) = connect_tls_as(TcpStream::connect(server.addr()).await.unwrap(), "localhost", Offer::Http1).await.unwrap();
         assert_eq!(info.version, name);
         stream.write_all(b"GET / HTTP/1.1\r\n\r\n").await.unwrap();
         let mut answer = [0; 15];
@@ -113,7 +113,7 @@ async fn speaks_to_tls_1_0_servers() {
 #[tokio::test]
 async fn a_bad_certificate_is_reported_not_refused() {
     let server = TestServer::tls(reply(), TlsOptions { expired: true, ..Default::default() }).await;
-    let (_, info) = connect_tls(TcpStream::connect(server.addr()).await.unwrap(), "localhost").await.unwrap();
+    let (_, info) = connect_tls_as(TcpStream::connect(server.addr()).await.unwrap(), "localhost", Offer::Http1).await.unwrap();
     assert!(info.verify_error.is_some());
 }
 
@@ -125,6 +125,6 @@ async fn a_server_without_tls_is_an_error() {
         let (mut stream, _) = listener.accept().await.unwrap();
         let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n").await;
     });
-    let error = connect_tls(TcpStream::connect(addr).await.unwrap(), "localhost").await.err().unwrap();
+    let error = connect_tls_as(TcpStream::connect(addr).await.unwrap(), "localhost", Offer::Http1).await.err().unwrap();
     assert!(matches!(error, TlsError::Handshake(_)), "{error}");
 }

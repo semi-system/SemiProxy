@@ -6,7 +6,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::net::SocketAddr;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
@@ -502,26 +502,23 @@ impl Engine {
         locked(&self.shared.attacks).remove(&id);
     }
 
-    pub fn attack_delete(&self, id: u64) -> Result<(), StoreError> {
-        // What it still writes would stay behind.
-        if let Some(attack) = locked(&self.shared.attacks).remove(&id) {
-            self.shared.handle.block_on(end_attacks(HashMap::from([(id, attack)])));
-        }
-        runner::delete(&self.store(), id)
+    /// With many results this takes a while.
+    pub fn attack_delete(&self, id: u64) -> u64 {
+        let store = self.store();
+        self.in_background(move |shared, _| {
+            // What it still writes would stay behind.
+            let attack = locked(&shared.attacks).remove(&id);
+            shared.handle.block_on(end_attacks(attack.map(|attack| (id, attack)).into_iter().collect()));
+            runner::delete(&store, id).map_err(|error| error.to_string())
+        })
     }
 
     /// Shows the results in this order, and only those with all words of `text`.
     pub fn attack_view(&self, id: u64, column: ResultColumn, descending: bool, text: &str) {
         if let Some(attack) = locked(&self.shared.attacks).get(&id) {
             *locked(&attack.order) = (column, descending, text.to_owned());
-            attack.ready.store(false, Ordering::SeqCst);
             attack.dirty.notify_one();
         }
-    }
-
-    /// Whether the view is what was asked for last.
-    pub fn attack_view_is_ready(&self, id: u64) -> bool {
-        locked(&self.shared.attacks).get(&id).is_some_and(|attack| attack.ready.load(Ordering::SeqCst))
     }
 
     /// How many results there are in the view.
@@ -937,7 +934,6 @@ struct OpenAttack {
     order: Mutex<(ResultColumn, bool, String)>,
     /// The results as they are shown.
     numbers: Mutex<Vec<u64>>,
-    ready: AtomicBool,
     dirty: Notify,
 }
 
@@ -953,7 +949,6 @@ impl OpenAttack {
             task: Mutex::default(),
             order: Mutex::new((ResultColumn::Number, false, String::new())),
             numbers: Mutex::default(),
-            ready: AtomicBool::new(false),
             dirty: Notify::new(),
         }
     }
@@ -988,8 +983,6 @@ impl OpenAttack {
                     if let Ok(numbers) = runner::order(&open.store, id, column, descending, &text) {
                         *locked(&open.numbers) = numbers;
                     }
-                    let same = *locked(&open.order) == (column, descending, text);
-                    open.ready.store(same, Ordering::SeqCst);
                 })
                 .await;
                 events.push(Event::AttackChanged(id));

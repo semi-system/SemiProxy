@@ -645,3 +645,27 @@ fn only_its_own_attacks_can_be_stopped() {
         std::thread::sleep(Duration::from_millis(10));
     }
 }
+
+/// The same name on another port is somebody else.
+#[test]
+fn hidden_values_do_not_follow_to_another_port() {
+    let setup = Setup::new(true, true);
+    let empty = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".to_vec();
+    let other = setup.runtime.block_on(TestServer::plain(Script::Reply(empty.clone())));
+    let away = format!("HTTP/1.1 307 Go\r\nLocation: http://127.0.0.1:{}/\r\nContent-Length: 0\r\n\r\n", other.port());
+    let first = setup.runtime.block_on(TestServer::plain(Script::Routes(vec![
+        ("/away", away.into_bytes()),
+        ("/near", b"HTTP/1.1 307 Go\r\nLocation: /end\r\nContent-Length: 0\r\n\r\n".to_vec()),
+        ("/", empty),
+    ])));
+    setup.include("127.0.0.1");
+    setup.add("127.0.0.1", "/", "GET / HTTP/1.1\r\nX-Api-Key: real-key-998877\r\n\r\n", "HTTP/1.1 200 OK\r\n\r\n");
+    let shown = setup.call("get_exchange", json!({ "id": 1 })).unwrap()["request"]["head"].as_str().unwrap().to_owned();
+    let hidden = shown.lines().find(|line| line.starts_with("X-Api-Key: [hidden:")).unwrap();
+    let send = |path: &str| {
+        let url = format!("http://127.0.0.1:{}{path}", first.port());
+        setup.call("send_request", json!({ "url": url, "headers": [hidden], "follow_redirects": true })).unwrap()["redirects"].clone()
+    };
+    assert_eq!((send("/near"), send("/away")), (json!(1), json!(0)));
+    assert!(other.received().is_empty());
+}

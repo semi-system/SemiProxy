@@ -1,6 +1,7 @@
 #include "ComparerPage.h"
 
 #include "CompareWindow.h"
+#include "DataTable.h"
 #include "Tokens.h"
 
 #include <QClipboard>
@@ -29,16 +30,7 @@ static QTableWidget *makeTable()
     auto *table = new QTableWidget;
     table->setColumnCount(3);
     table->setHorizontalHeaderLabels({ComparerPage::tr("#"), ComparerPage::tr("Length"), ComparerPage::tr("Data")});
-    table->setSelectionBehavior(QTableWidget::SelectRows);
-    table->setSelectionMode(QTableWidget::SingleSelection);
-    table->setEditTriggers(QTableWidget::NoEditTriggers);
-    table->setShowGrid(false);
-    table->setWordWrap(false);
-    table->verticalHeader()->hide();
-    table->verticalHeader()->setSectionResizeMode(QHeaderView::Fixed);
-    table->verticalHeader()->setDefaultSectionSize(t.rowHeight);
-    table->horizontalHeader()->setHighlightSections(false);
-    table->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    dress(table, t.rowHeight);
     table->horizontalHeader()->setStretchLastSection(true);
     table->setColumnWidth(0, 50);
     table->setColumnWidth(1, 90);

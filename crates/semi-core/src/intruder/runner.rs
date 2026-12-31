@@ -528,6 +528,10 @@ pub(crate) fn delete(store: &Store, id: u64) -> Result<(), StoreError> {
     store.write(move |database| {
         database.execute("DELETE FROM attack_result WHERE attack = ?1", [id.cast_signed()])?;
         database.execute("DELETE FROM attack WHERE id = ?1", [id.cast_signed()])?;
+        // Every step gives back a page.
+        let mut vacuum = database.prepare("PRAGMA incremental_vacuum")?;
+        let mut pages = vacuum.query([])?;
+        while pages.next()?.is_some() {}
         Ok(())
     })
 }

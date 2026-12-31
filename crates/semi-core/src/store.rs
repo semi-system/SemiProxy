@@ -628,6 +628,10 @@ fn connect(path: &Path, create: bool) -> Result<Connection, StoreError> {
         create_private(path)?;
     }
     let connection = Connection::open_with_flags(path, flags)?;
+    if create {
+        // Otherwise a file never gets smaller. It has to be said before there is anything in it.
+        connection.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
+    }
     connection.pragma_update(None, "journal_mode", "WAL")?;
     connection.pragma_update(None, "synchronous", "NORMAL")?;
     connection.set_prepared_statement_cache_capacity(32);

@@ -39,9 +39,11 @@ static PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         named(r#"(?i)(<[^<>]*\b(?:name|id)=["']?NAME["']?[^<>]*\b(?:value|content)=["'])([^"'<>]*)"#),
         named(r"(?i)(<NAME>)([^<]*)"),
         build(r"()(eyJ[\w\-]{8,}\.[\w\-]{8,}\.[\w\-]*)"),
-        // Private keys, also if the end is cut off, and keys of AWS, GitHub, GitLab, Stripe, AI services, Slack and Google.
-        build(r"()(-----BEGIN [A-Z ]*PRIVATE KEY-----(?s:.*?)(?:-----END [A-Z ]*PRIVATE KEY-----|\z))"),
-        build(r"()\b((?:AKIA|ASIA)[A-Z0-9]{16}\b|(?:gh[pousr]_|github_pat_|glpat-|[sr]k_(?:live|test)_|sk-|xox[abeprs]-|AIza)[\w\-]{16,})"),
+        // Private keys, also if the end is cut off but never more than looks like one, and keys of AWS, GitHub, GitLab, Stripe, AI services, Slack and Google.
+        build(r"()(-----BEGIN [A-Z ]*PRIVATE KEY-----(?:[\w+/=\s\\:,\-]*?-----END [A-Z ]*PRIVATE KEY-----|[\w+/=\r\n\\]*))"),
+        build(
+            r"()\b((?:AKIA|ASIA)[A-Z0-9]{16}\b|(?:gh[pousr]_|github_pat_|glpat-|[sr]k_(?:live|test)_|xox[abeprs]-|AIza)[\w\-]{16,}|sk-(?:[\w\-]*[_\-])?[A-Za-z0-9]{16,}[\w\-]*)",
+        ),
     ]
 });
 /// The value first, and the name after it.
@@ -341,7 +343,7 @@ mod tests {
             key("xoxb-"),
             key("AIza"),
             pem("-----END RSA PRIVATE KEY-----"),
-            pem("cut off here"),
+            pem("IBAAKCAQEA7Q+/"),
         ] {
             let text = format!("see {secret}");
             let hidden = secrets.hide("a.test", &text);
@@ -349,7 +351,15 @@ mod tests {
             assert_eq!(secrets.reveal("a.test", &hidden, &|_| false).unwrap().0, text);
         }
         assert!(!secrets.hide("a.test", r#"{"private_key":"abcd1234","accessKey":"efgh5678"}"#).contains("1234"));
-        for plain in ["task-force-of-the-whole-company", "-----BEGIN PUBLIC KEY-----\nMIIB", r#"{"public_key":"wxyz9876"}"#] {
+        // A script that only speaks of keys, and names of styles.
+        let script = format!("var start = '-----BEGIN RSA {}-----'; function important() {{}}", "PRIVATE KEY");
+        assert!(secrets.hide("a.test", &script).ends_with("'; function important() {}"));
+        for plain in [
+            "task-force-of-the-whole-company",
+            ".sk-folding-cube-container__inner_part{}",
+            "-----BEGIN PUBLIC KEY-----\nMIIB",
+            r#"{"public_key":"wxyz9876"}"#,
+        ] {
             assert_eq!(secrets.hide("b.test", plain), plain);
         }
     }

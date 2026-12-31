@@ -324,6 +324,11 @@ private slots:
         QVERIFY(m_window->banners()->texts().isEmpty());
         auto *status = m_window->findChild<QLabel *>(u"aiStatus"_s);
         QCOMPARE(status->text(), u"AI may read"_s);
+        settings.ai.hideSecrets = false;
+        m_window->applySettings(settings);
+        QCOMPARE(status->text(), u"AI may read, and sees all secrets"_s);
+        settings.ai.hideSecrets = true;
+        m_window->applySettings(settings);
 
         QTcpSocket client;
         client.connectToHost(QHostAddress(QHostAddress::LocalHost), settings.ai.port);

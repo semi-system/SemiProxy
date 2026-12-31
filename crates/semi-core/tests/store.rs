@@ -410,3 +410,27 @@ fn kinds_have_short_names() {
         assert_eq!(semi_core::store::kind_of(kind.as_bytes()), name, "{kind}");
     }
 }
+
+#[test]
+fn what_is_deleted_makes_the_file_smaller() {
+    let folder = tempfile::tempdir().unwrap();
+    let engine = semi_core::engine::Engine::start(folder.path(), std::sync::Arc::new(|| {})).unwrap();
+    let store = engine.store();
+    let path = folder.path().join("mine.semi");
+    store.save_as(&path).unwrap();
+    let fill = "INSERT INTO attack(id, name, config, started_ms, done) VALUES (1, '', '', 0, 1);
+        WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 1999)
+        INSERT INTO attack_result(attack, number, payloads, length, duration_ms, matches, extracts, cut, request, head, body)
+        SELECT 1, i, '', 0, 0, 0, '', 0, x'', x'', zeroblob(5000) FROM n";
+    store.write(move |database| Ok(database.execute_batch(fill)?)).unwrap();
+    engine.attack_delete(1);
+    let left = || -> i64 { store.read(|database| Ok(database.query_row("SELECT count(*) FROM attack", [], |row| row.get(0))?)).unwrap() };
+    let begun = std::time::Instant::now();
+    while left() > 0 {
+        assert!(begun.elapsed().as_secs() < 5);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    store.close();
+    let size = std::fs::metadata(&path).unwrap().len();
+    assert!(size < 1_000_000, "{size}");
+}
